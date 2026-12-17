@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Guidance for Claude Code working in this repository. Full product requirements live in `docs/REQUIREMENTS.md`; read the relevant section before starting a feature.
+Guidance for Claude Code working in this repository. Full product requirements live in `docs/REQUIREMENTS.md`; read the relevant section before starting a feature. Architecture decisions and the current work order live in `docs/ARCHITECTURE.md`; follow its **Decided** items and do not change the stack or add a service without the owner agreeing there first.
 
 ## What this is
 
@@ -21,7 +21,7 @@ Not built: client delivery (`app/delivery` is a placeholder), client management 
 
 ## Running
 
-Backend (Python 3.13):
+Backend (Python 3.12, as pinned in `backend/pyproject.toml`):
 ```
 cd backend
 python -m venv .venv && .venv/bin/pip install -r requirements.txt   # or: uv sync
@@ -49,6 +49,10 @@ Tests (backend only today): `cd backend && python -m pytest -q`. Run the specifi
 - Keep long-running work (video assessment) in resumable, checkpointed stages to fit serverless limits.
 - Models in use: `gpt-4o-mini` (parsing), `gpt-4o` (reasoning), `text-embedding-3-small` (1536-d), `tts-1`, `whisper-1`.
 - Match the existing UI: Tailwind, crimson brand colour, components from `components/ui`.
+- Call OpenAI through the async client (`AsyncOpenAI`) or `asyncio.to_thread`; never make a blocking call inside an `async def` endpoint.
+- Do not add work to the FastAPI startup hook; one-off data fixes and indexes go in an idempotent migration script.
+- When a change touches an area of `main.py`, move that area into its own router module in the same PR. No big-bang split.
+- Frontend uses npm (`package-lock.json`) only.
 
 ## Known issues (see docs/REQUIREMENTS.md, "Gaps, risks and open questions")
 
