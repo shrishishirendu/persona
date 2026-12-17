@@ -37,6 +37,8 @@ NEXT_PUBLIC_API_URL=http://127.0.0.1:8000 npm run dev   # http://localhost:3000
 npm run build && npm run lint
 ```
 
+CI (`.github/workflows/ci.yml`, see `docs/DEPLOYMENT.md`) runs backend tests and frontend lint, type check and build on every PR; keep it green. Vercel deploys a preview per PR and production on merge to `main`.
+
 Tests (backend only today): `cd backend && python -m pytest -q`. Run the specific test file for the area you change; add tests for new backend behaviour. There are no frontend tests yet.
 
 ## Conventions and rules
