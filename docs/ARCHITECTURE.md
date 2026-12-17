@@ -32,23 +32,23 @@ Ordered by value for effort. "Size" is a rough PR size.
 
 | # | Pain point | Why it matters | Recommendation | Size |
 |---|---|---|---|---|
-| A1 | torch, torchaudio, pyannote, MediaPipe and OpenCV ship in the same function as every API endpoint | The bundle is close to Vercel's 500 MB Python limit and needs the "large functions" beta to grow; every endpoint, including login, pays for that bundle on cold start and in deploy time | **Decided:** split video analysis into its own Vercel service (see D1) | M |
-| A2 | Sync `OpenAI()` client called inside `async def` endpoints (about 12 call sites) | Each OpenAI call blocks the event loop, so one slow GPT-4o call stalls every other request on that instance (Vercel fluid compute shares instances) | **Decided:** switch to `AsyncOpenAI` (or wrap in `asyncio.to_thread`), one shared client | S |
-| A3 | Motor is deprecated; it passed end of life on May 14, 2026 and gets only critical fixes until May 14, 2027 | No more bug fixes; must move before May 2027 | **Decided:** migrate `db.py` to PyMongo's async API (`AsyncMongoClient`); near drop-in | S |
+| A1 | torch, torchaudio, pyannote, MediaPipe and OpenCV ship in the same function as every API endpoint | The bundle is close to Vercel's 500 MB Python limit and needs the "large functions" beta to grow; every endpoint, including login, pays for that bundle on cold start and in deploy time | **Done** (step 2b, PRs #5/#6): video analysis is the private `analysis/` Vercel service, called via `backend/analysis_client.py` | M |
+| A2 | Sync `OpenAI()` client called inside `async def` endpoints (about 12 call sites) | Each OpenAI call blocks the event loop, so one slow GPT-4o call stalls every other request on that instance (Vercel fluid compute shares instances) | **Done** (step 2, PR #4): one shared `AsyncOpenAI` client | S |
+| A3 | Motor is deprecated; it passed end of life on May 14, 2026 and gets only critical fixes until May 14, 2027 | No more bug fixes; must move before May 2027 | **Done** (step 2, PR #4): `AsyncMongoClient` | S |
 | A4 | No CI | Nothing checks a PR before merge; review relies on trust | **Done** (Dec 17, 2026): GitHub Actions CI plus Vercel preview/production deploys; see `docs/DEPLOYMENT.md` | S |
-| A5 | Startup hook dedupes all matches and creates indexes on every cold start | Slow cold starts and wasted Atlas work as data grows | **Decided:** move dedupe and index creation into an idempotent `backend/scripts/migrate.py` run on deploy or by hand | S |
+| A5 | Startup hook dedupes all matches and creates indexes on every cold start | Slow cold starts and wasted Atlas work as data grows | **Done** (step 2, PR #4): `python -m scripts.migrate`; run it once per environment after deploys that add indexes | S |
 | A6 | Matching is all-to-all and writes a match row for every candidate on every upload | Cost and latency grow as jobs x candidates; the match list fills with noise | **Decided:** keep the top N (default 50, env `MATCH_TOP_N`) per job/candidate. A background queue comes later only if volume needs it | S |
-| A7 | Login rate limit held in process memory | Resets on every cold start and is not shared across instances, so it barely limits anything on Vercel | **Decided:** store attempts in a Mongo collection with a TTL index; reuse it for the public interview endpoints | S |
+| A7 | Login rate limit held in process memory | Resets on every cold start and is not shared across instances, so it barely limits anything on Vercel | **Done** (step 2, PR #4): `backend/rate_limit.py`, Mongo `rate_limit_events` with TTL | S |
 | A8 | `main.py` is 4,300 lines | Hard to review, merge conflicts between steps | **Decided:** no big-bang split. New features go in new router modules; when a step touches an area of `main.py`, move that area into its own router in the same PR (interviews, matches, uplift, jobs/candidates) | ongoing |
-| A9 | Frontend: 50-60 KB page files, no tests, two lockfiles (`package-lock.json` and `pnpm-lock.yaml`), Next.js pinned to 14.2.5 | Hard to change safely; lockfile drift; missed security patches | **Decided:** npm only (`pnpm-lock.yaml` removed with the CI PR); bump Next to the latest 14.2.x patch; split big pages into components when touched. Upgrading to Next 15/16 is not needed now | S |
+| A9 | Frontend: 50-60 KB page files, no tests, two lockfiles (`package-lock.json` and `pnpm-lock.yaml`), Next.js pinned to 14.2.5 | Hard to change safely; lockfile drift; missed security patches | **Decided** (updated Dec 17, 2026): npm only and Next 14.2.35 are done. `npm audit` still lists critical and high advisories for every 14.x; fixes exist only in 15.5.x+. Mitigated now: the image optimizer is off (`images.unoptimized`); the app uses no Server Actions, Next rewrites, middleware or WebSockets, and runs on Linux, so the rest have little reach. **Upgrade to the latest Next 15.5.x (React 19) as step 2c, before production launch.** Split big pages when touched | S |
 | A10 | Logging is `print()` | Hard to search Vercel logs or trace one interview | Use the `logging` module with a request/interview id; do as part of A8 moves | S |
 | A11 | No data ownership: every recruiter sees every job, candidate and client | Fine for one agency; blocks multi-agency use | Waiting on the owner's answer to the tenancy question in `docs/REQUIREMENTS.md`. If one agency only, no change | - |
 | A12 | Docs drift: backend README says Render; `CLAUDE.md` said Python 3.13 while `pyproject.toml` pins 3.12 | Onboarding confusion | Fixed in this PR for `CLAUDE.md`; README fix goes with step 1 | S |
-| A13 | `requirements.txt` allows `vercel>=0.5,<1` while `uv.lock` pins 0.10.0; with 0.13 the Blob client import breaks | Whichever file a deploy installs from decides whether storage works | **Decided:** `vercel==0.10.0` pinned in step 1 (PR #2). Treat `uv.lock` as the source of truth and keep `requirements.txt` in step with it | S |
+| A13 | `requirements.txt` allows `vercel>=0.5,<1` while `uv.lock` pins 0.10.0; with 0.13 the Blob client import breaks | Whichever file a deploy installs from decides whether storage works | **Done** (PRs #2, #4): `requirements.txt` files are exported from each `uv.lock` | S |
 
 What is already good and should stay: private Vercel Blob storage behind `ObjectStorage`; direct browser-to-Blob video uploads (avoids the 4.5 MB request limit); the claim/checkpoint pattern for video assessment; lazy imports of the ML libraries; the vector-backend switch; Argon2 + JWT cookies with session versioning; the responsible-AI filters and their tests.
 
-## Decision D1: where video analysis runs (Decided, Dec 17, 2026: option 2)
+## Decision D1: where video analysis runs (Decided, Dec 17, 2026: option 2; built in step 2b)
 
 | Option | What it means | Trade-off |
 |---|---|---|
@@ -63,14 +63,19 @@ The owner chose option 2: it keeps everything in one place. Option 3 only become
 Step numbers match `docs/CLAUDE_CODE_PROMPT.md`.
 
 1. Get it running (+ `.env.example` files, README fix).
-2. **New: platform hygiene** (A2, A3, A5, A7, A9, A13). CI (A4) is already in place. Small, no behaviour change, makes every later PR safer.
-3. Known bugs (was step 2). Use the Mongo rate limiter from A7 for the public endpoints; include A6.
+2. ~~Platform hygiene~~ done (PR #4). 2b ~~Video analysis service~~ done (PR #5). Both reached `main` through PR #6.
+2c. **Next.js 15.5 upgrade** (A9): latest 15.5.x patch with React 19; `params` become async in route components; keep CI green; check every page on a preview deploy.
+3. Known bugs. Use the Mongo rate limiter from A7 for the public endpoints; include A6. Move the interviews area of `main.py` into its own router in the same PR (A8).
 4. Client management (FR-10.1), as a new router.
 5. Client delivery (FR-9).
 6. Admin for recruiter accounts (FR-1.6) and audit log (NFR-7).
 7. Privacy and consent (NFR-5, NFR-6).
 
 D1 (option 2) goes in as its own PR after step 2, as step 2b: add an `analysis/` service to `vercel.json`, move `recording_observations.py` and its ML dependencies there, call it from the main API with a shared secret (`ANALYSIS_SERVICE_URL`, `ANALYSIS_SHARED_SECRET`), keep the checkpointed stages, and keep the existing tests passing against the new module. Locally, the main API may import the module directly when `ANALYSIS_SERVICE_URL` is unset.
+
+## Working rules for PRs
+
+- Branch every step from the latest `main` and target `main`. Do not stack PRs: GitHub does not retarget a stacked PR when its base branch is kept, so merging it lands the code on the base branch instead of `main` (this happened with #4 and #5).
 
 ## PR review checklist (what the architect checks)
 

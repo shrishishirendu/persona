@@ -1,21 +1,37 @@
-# Recorded interview observation setup
+# Video analysis service setup
 
-The head-orientation and speaker observations are optional, score-independent
-backend processing. Missing models produce explicit `model_unavailable` results;
-they do not remove transcripts, video playback, or answer scores.
+Head-orientation and speaker observations, plus the frame sampling used for the
+GPT-4o visual check, run in this separate `analysis/` service (ARCHITECTURE.md
+decision D1). They are optional and score-independent: missing models produce
+explicit `model_unavailable` results and never remove transcripts, video
+playback or answer scores.
 
-## Python and packages
+## How the main API reaches this service
 
-The dependency set resolves for CPython 3.13 on Windows. A separate Python 3.11
-worker is not required. A project virtual environment is recommended because
-PyTorch and pyannote are large dependencies:
+- **Vercel:** `vercel.json` declares `analysis` as a private service (no public
+  rewrite) and binds it to the backend, which receives its URL as
+  `ANALYSIS_SERVICE_URL`. A binding grants network access only, so every request
+  also carries `ANALYSIS_SHARED_SECRET` as a Bearer token; the service refuses all
+  work while the secret is unset. Set `ANALYSIS_SHARED_SECRET` (and
+  `BLOB_READ_WRITE_TOKEN`) as project environment variables.
+- **Recordings:** interview videos in Vercel Blob are passed by storage key and
+  downloaded by this service (Vercel caps request bodies at 4.5 MB). Only
+  `media/interviews/<id>/<n>.webm` keys are accepted. Local recordings are sent
+  as bytes.
+- **Local development:** leave `ANALYSIS_SERVICE_URL` unset and install this
+  service's packages into the backend venv to run analysis in-process, or run
+  the service on its own port and point the backend at it:
 
-```powershell
-cd C:\Users\VedaiSOFT\recruitment-ai\backend
-py -3.13 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install --upgrade pip
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```bash
+cd analysis
+python -m venv .venv && .venv/bin/pip install -r requirements.txt   # Windows: .venv\Scripts\pip
+ANALYSIS_SHARED_SECRET=dev-secret uvicorn main:app --port 8001
+python -m pytest -q
+# backend/.env: ANALYSIS_SERVICE_URL=http://127.0.0.1:8001  ANALYSIS_SHARED_SECRET=dev-secret
 ```
+
+The service needs Python 3.12 (pinned in `pyproject.toml`). PyTorch and
+pyannote are large; `requirements.txt` pulls CPU wheels via `--find-links`.
 
 Local FFmpeg on `PATH` remains preferred. In production, the platform-specific
 `imageio-ffmpeg` wheel supplies a packaged binary when no system executable is
@@ -26,7 +42,7 @@ stored. `IMAGEIO_FFMPEG_EXE` may optionally override the packaged executable.
 
 The implementation uses the MediaPipe Tasks Face Landmarker in VIDEO mode. The
 official task model at `models/mediapipe/face_landmarker.task` is deliberately
-packaged with the backend so serverless deployments do not depend on a
+packaged with this service so serverless deployments do not depend on a
 developer-machine-only download.
 
 ```powershell
@@ -36,10 +52,10 @@ Invoke-WebRequest `
   -OutFile ".\models\mediapipe\face_landmarker.task"
 ```
 
-Set this in `backend/.env` (the path is resolved from the repository root):
+To override it, set this in `analysis/.env` (resolved from the service or repository root; a `backend/...` value from before the split still works):
 
 ```dotenv
-FACE_LANDMARKER_MODEL_PATH=backend/models/mediapipe/face_landmarker.task
+FACE_LANDMARKER_MODEL_PATH=analysis/models/mediapipe/face_landmarker.task
 ```
 
 If the model is replaced, use the same official Google MediaPipe model source
@@ -51,10 +67,10 @@ and verify the replacement before deployment.
 2. Visit https://huggingface.co/pyannote/speaker-diarization-community-1
    and accept the model access conditions.
 3. Create a read-only token at https://huggingface.co/settings/tokens.
-4. Store it only in `backend/.env`:
+4. Store it only in `analysis/.env` (or the Vercel project environment):
 
 ```dotenv
-HUGGINGFACE_TOKEN=your_backend_only_read_token
+HUGGINGFACE_TOKEN=your_server_only_read_token
 SPEAKER_DIARIZATION_MODEL=pyannote/speaker-diarization-community-1
 SPEAKER_DIARIZATION_DEVICE=cpu
 ```
@@ -75,7 +91,7 @@ PyTorch installation. CPU is the safe Windows default.
 ## Threshold rationale
 
 All thresholds are centralized in `ObservationConfig` and may be overridden in
-`backend/.env`. Sampling at 2 FPS limits CPU use while retaining half-second
+`analysis/.env`. Sampling at 2 FPS limits CPU use while retaining half-second
 interval boundaries. A 2-second consecutive interval is required for downward
 orientation or face absence so brief natural movement is not described as
 sustained. Rapid movement defaults to a conservative 40-degree change within
@@ -88,9 +104,9 @@ against consented recordings representative of the deployment environment.
 
 ## Verification
 
-Restart FastAPI after installing packages or changing model configuration. Its
-startup log reports only package/model/token availability states, never token
-contents. Analyze one stored recording with:
+Restart the service after installing packages or changing model configuration.
+`GET /v1/status` (with the shared secret) reports only package/model/token
+availability states, never token contents. Analyze one stored recording with:
 
 ```powershell
 .\.venv\Scripts\python.exe analyze_recording.py "media\interviews\<interview-id>\0.webm"

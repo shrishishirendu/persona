@@ -36,6 +36,25 @@ jobs:
       - name: Run tests
         run: uv run --frozen --with pytest python -m pytest -q
 
+  analysis:
+    name: Analysis service tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: analysis
+    env:
+      APP_ENV: development
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: analysis/uv.lock
+      - name: Install dependencies from uv.lock
+        run: uv sync --frozen
+      - name: Run tests
+        run: uv run --frozen --with pytest python -m pytest -q
+
   frontend:
     name: Frontend lint, type check and build
     runs-on: ubuntu-latest

@@ -26,6 +26,9 @@ def matches(document, query):
         if isinstance(expected, dict) and "$gt" in expected:
             if actual is None or actual <= expected["$gt"]:
                 return False
+        elif isinstance(expected, dict) and "$gte" in expected:
+            if actual is None or actual < expected["$gte"]:
+                return False
         elif actual != expected:
             return False
     return True
@@ -59,6 +62,9 @@ class FakeCollection:
             document[key] = document.get(key, 0) + amount
         return Result(matched_count=1)
 
+    async def count_documents(self, query):
+        return sum(1 for item in self.documents if matches(item, query))
+
     async def delete_many(self, query):
         self.documents = [item for item in self.documents if not matches(item, query)]
 
@@ -72,9 +78,11 @@ class FakeCollection:
 
 recruiters = FakeCollection(unique_field="email_normalized")
 reset_tokens = FakeCollection(unique_field="token_hash")
+rate_limit_events = FakeCollection()
 fake_db = types.ModuleType("db")
 fake_db.recruiter_users_collection = recruiters
 fake_db.password_reset_tokens_collection = reset_tokens
+fake_db.rate_limit_events_collection = rate_limit_events
 sys.modules["db"] = fake_db
 os.environ.setdefault("AUTH_SECRET", "test-only-auth-secret-that-is-long-and-random-enough")
 os.environ.setdefault("APP_ENV", "development")
@@ -100,7 +108,7 @@ class AuthenticationTests(unittest.TestCase):
     def setUp(self):
         recruiters.documents.clear()
         reset_tokens.documents.clear()
-        auth._login_attempts.clear()
+        rate_limit_events.documents.clear()
         auth.APP_ENV = "development"
         self.sent_email = {}
 
@@ -215,6 +223,25 @@ class AuthenticationTests(unittest.TestCase):
         self.assertNotIn('"*"', origins)
         self.assertIn('"http://localhost:3000"', origins)
 
+
+    def test_login_rate_limit_is_stored_in_mongo_and_blocks_ninth_attempt(self):
+        self.create_user()
+        for _ in range(8):
+            response = self.client.post(
+                "/auth/login",
+                json={"email": "recruiter@isoftanz.com.au", "password": "WrongPassword1"},
+            )
+            self.assertEqual(response.status_code, 401)
+        blocked = self.client.post(
+            "/auth/login",
+            json={"email": "recruiter@isoftanz.com.au", "password": "SecurePassword1"},
+        )
+        self.assertEqual(blocked.status_code, 429)
+        self.assertEqual(len(rate_limit_events.documents), 8)
+        stored = rate_limit_events.documents[0]
+        self.assertEqual(stored["scope"], "login")
+        self.assertNotIn("recruiter@isoftanz.com.au", stored["key"])
+        self.assertIn("expires_at", stored)
 
 if __name__ == "__main__":
     unittest.main()

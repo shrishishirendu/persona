@@ -23,7 +23,8 @@ class FakeCollection:
         self.documents = documents
         self.pipeline = None
 
-    def aggregate(self, pipeline):
+    async def aggregate(self, pipeline):
+        # PyMongo async: aggregate() is a coroutine that returns a cursor.
         self.pipeline = pipeline
         return FakeAggregate(self.documents)
 
