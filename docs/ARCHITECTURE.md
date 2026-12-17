@@ -32,7 +32,7 @@ Ordered by value for effort. "Size" is a rough PR size.
 
 | # | Pain point | Why it matters | Recommendation | Size |
 |---|---|---|---|---|
-| A1 | torch, torchaudio, pyannote, MediaPipe and OpenCV ship in the same function as every API endpoint | The bundle is close to Vercel's 500 MB Python limit and needs the "large functions" beta to grow; every endpoint, including login, pays for that bundle on cold start and in deploy time | **Proposed:** split video analysis into its own service (see decision D1) | M |
+| A1 | torch, torchaudio, pyannote, MediaPipe and OpenCV ship in the same function as every API endpoint | The bundle is close to Vercel's 500 MB Python limit and needs the "large functions" beta to grow; every endpoint, including login, pays for that bundle on cold start and in deploy time | **Decided:** split video analysis into its own Vercel service (see D1) | M |
 | A2 | Sync `OpenAI()` client called inside `async def` endpoints (about 12 call sites) | Each OpenAI call blocks the event loop, so one slow GPT-4o call stalls every other request on that instance (Vercel fluid compute shares instances) | **Decided:** switch to `AsyncOpenAI` (or wrap in `asyncio.to_thread`), one shared client | S |
 | A3 | Motor is deprecated; it passed end of life on May 14, 2026 and gets only critical fixes until May 14, 2027 | No more bug fixes; must move before May 2027 | **Decided:** migrate `db.py` to PyMongo's async API (`AsyncMongoClient`); near drop-in | S |
 | A4 | No CI | Nothing checks a PR before merge; review relies on trust | **Decided:** GitHub Actions running `pytest`, `npm run lint` and `npm run build` on every PR | S |
@@ -47,7 +47,7 @@ Ordered by value for effort. "Size" is a rough PR size.
 
 What is already good and should stay: private Vercel Blob storage behind `ObjectStorage`; direct browser-to-Blob video uploads (avoids the 4.5 MB request limit); the claim/checkpoint pattern for video assessment; lazy imports of the ML libraries; the vector-backend switch; Argon2 + JWT cookies with session versioning; the responsible-AI filters and their tests.
 
-## Decision D1: where video analysis runs (Proposed)
+## Decision D1: where video analysis runs (Decided, Dec 17, 2026: option 2)
 
 | Option | What it means | Trade-off |
 |---|---|---|
@@ -55,7 +55,7 @@ What is already good and should stay: private Vercel Blob storage behind `Object
 | **2. Second Vercel service in the same project (recommended)** | A small `analysis/` FastAPI app holding `recording_observations.py` and its ML deps; the main API calls it over HTTP with a shared secret. Main backend drops torch/pyannote/MediaPipe/OpenCV from its requirements | Same repo, same deploy, no new vendor; main API becomes small and fast |
 | 3. Separate container host (Railway, Cloud Run, Fly) | Same split, but the analysis service runs as a long-lived container | No serverless time limits, but a second platform, bill and deploy to manage |
 
-Option 2 keeps everything in one place for the owner. Option 3 only becomes worth it if interview volume makes the checkpointed serverless runs too slow.
+The owner chose option 2: it keeps everything in one place. Option 3 only becomes worth it if interview volume makes the checkpointed serverless runs too slow.
 
 ## Revised work order for the developer
 
@@ -69,7 +69,7 @@ Step numbers match `docs/CLAUDE_CODE_PROMPT.md`.
 6. Admin for recruiter accounts (FR-1.6) and audit log (NFR-7).
 7. Privacy and consent (NFR-5, NFR-6).
 
-D1, once decided, goes in as its own PR whenever the owner wants it; it does not block the steps above.
+D1 (option 2) goes in as its own PR after step 2, as step 2b: add an `analysis/` service to `vercel.json`, move `recording_observations.py` and its ML dependencies there, call it from the main API with a shared secret (`ANALYSIS_SERVICE_URL`, `ANALYSIS_SHARED_SECRET`), keep the checkpointed stages, and keep the existing tests passing against the new module. Locally, the main API may import the module directly when `ANALYSIS_SERVICE_URL` is unset.
 
 ## PR review checklist (what the architect checks)
 
