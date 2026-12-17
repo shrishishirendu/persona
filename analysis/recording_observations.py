@@ -25,8 +25,9 @@ import numpy as np
 
 
 OBSERVATION_SCHEMA_VERSION = 3
-BACKEND_DIR = Path(__file__).resolve().parent
-PROJECT_ROOT = BACKEND_DIR.parent
+# The analysis service root (analysis/ locally, /var/task on Vercel).
+SERVICE_DIR = Path(__file__).resolve().parent
+PROJECT_ROOT = SERVICE_DIR.parent
 
 
 def _env_float(name: str, default: float) -> float:
@@ -88,7 +89,7 @@ def face_landmarker_model_resolution() -> dict:
     """Resolve an optional override without depending on the process cwd."""
     configured_value = os.getenv("FACE_LANDMARKER_MODEL_PATH", "").strip()
     packaged_path = (
-        BACKEND_DIR / "models" / "mediapipe" / "face_landmarker.task"
+        SERVICE_DIR / "models" / "mediapipe" / "face_landmarker.task"
     ).resolve()
     configured_path = None
 
@@ -99,15 +100,18 @@ def face_landmarker_model_resolution() -> dict:
         else:
             configured_parts = configured.parts
             candidates = []
-            # A repository-relative value such as backend/models/... must map
-            # to /var/task/models/... when backend is the Vercel service root.
+            # A repository-relative value such as analysis/models/... must map
+            # to /var/task/models/... when analysis is the Vercel service root.
+            # backend/models/... is still accepted: the model lived there before
+            # the analysis service split, and deployments may still set it.
             if configured_parts and configured_parts[0].casefold() in {
+                "analysis",
                 "backend",
-                BACKEND_DIR.name.casefold(),
+                SERVICE_DIR.name.casefold(),
             }:
-                candidates.append(BACKEND_DIR.joinpath(*configured_parts[1:]).resolve())
+                candidates.append(SERVICE_DIR.joinpath(*configured_parts[1:]).resolve())
             candidates.extend([
-                (BACKEND_DIR / configured).resolve(),
+                (SERVICE_DIR / configured).resolve(),
                 (PROJECT_ROOT / configured).resolve(),
             ])
         configured_path = next(
