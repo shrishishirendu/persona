@@ -44,7 +44,7 @@ Ordered by value for effort. "Size" is a rough PR size.
 | A10 | Logging is `print()` | Hard to search Vercel logs or trace one interview | Use the `logging` module with a request/interview id; do as part of A8 moves | S |
 | A11 | No data ownership: every recruiter sees every job, candidate and client | Fine for one agency; blocks multi-agency use | Waiting on the owner's answer to the tenancy question in `docs/REQUIREMENTS.md`. If one agency only, no change | - |
 | A12 | Docs drift: backend README says Render; `CLAUDE.md` said Python 3.13 while `pyproject.toml` pins 3.12 | Onboarding confusion | Fixed in this PR for `CLAUDE.md`; README fix goes with step 1 | S |
-| A13 | `requirements.txt` allows `vercel>=0.5,<1` while `uv.lock` pins 0.10.0; with 0.13 the Blob client import breaks | Whichever file a deploy installs from decides whether storage works | **Decided:** treat `uv.lock` as the source of truth and regenerate `requirements.txt` from it (`uv export --frozen --no-hashes`), or pin `vercel==0.10.0` | S |
+| A13 | `requirements.txt` allows `vercel>=0.5,<1` while `uv.lock` pins 0.10.0; with 0.13 the Blob client import breaks | Whichever file a deploy installs from decides whether storage works | **Decided:** `vercel==0.10.0` pinned in step 1 (PR #2). Treat `uv.lock` as the source of truth and keep `requirements.txt` in step with it | S |
 
 What is already good and should stay: private Vercel Blob storage behind `ObjectStorage`; direct browser-to-Blob video uploads (avoids the 4.5 MB request limit); the claim/checkpoint pattern for video assessment; lazy imports of the ML libraries; the vector-backend switch; Argon2 + JWT cookies with session versioning; the responsible-AI filters and their tests.
 

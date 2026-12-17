@@ -22,28 +22,33 @@ class FakeObjectId:
         return f"candidate-{cls.next_value}"
 
 
-class FakeStoredObject:
-    def __init__(self, key):
-        self.key = key
-        self.backend = "local"
-        self.url = None
-
-
-class FakeStorage:
-    """Stands in for ObjectStorage: records put/delete calls."""
-
-    def __init__(self, events, put_failure=None):
+class FakeParent:
+    def __init__(self, events, failure=None):
         self.events = events
-        self.put_failure = put_failure
+        self.failure = failure
 
-    async def put_bytes(self, key, contents, content_type=None):
-        self.events.append(("put", key, contents, content_type))
-        if self.put_failure:
-            raise self.put_failure
-        return FakeStoredObject(key)
+    def mkdir(self, **_kwargs):
+        self.events.append("mkdir")
+        if self.failure:
+            raise self.failure
 
-    async def delete(self, key, backend=None):
-        self.events.append(("delete", key, backend))
+
+class FakePath:
+    def __init__(self, events, mkdir_failure=None, write_failure=None):
+        self.events = events
+        self.parent = FakeParent(events, mkdir_failure)
+        self.write_failure = write_failure
+
+    def write_bytes(self, contents):
+        self.events.append(("write", contents))
+        if self.write_failure:
+            raise self.write_failure
+
+    def unlink(self, missing_ok=False):
+        self.events.append(("unlink", missing_ok))
+
+    def __str__(self):
+        return "fake-original-cv"
 
 
 class FakeCandidatesCollection:
@@ -133,59 +138,58 @@ class UploadSafetyTests(unittest.TestCase):
         finally:
             Path(tmp_path).unlink(missing_ok=True)
 
-    def _helpers_for(self, storage, collection):
+    def _helpers_for(self, path, collection):
         return load_upload_helpers({
             "Path": Path,
             "Optional": Optional,
             "HTTPException": FakeHTTPException,
             "ObjectId": FakeObjectId,
             "candidate_cv_storage_key": lambda candidate_id, _filename: f"media/candidates/{candidate_id}/original.pdf",
-            "candidate_cv_content_type": lambda _filename: "application/pdf",
-            "CANDIDATE_CV_STORAGE": storage,
+            "resolve_candidate_cv_storage_key": lambda _key: path,
             "candidates_collection": collection,
         })
 
-    def test_storage_failure_happens_before_candidate_insert(self):
+    def test_filesystem_failure_happens_before_candidate_insert(self):
         events = []
-        storage = FakeStorage(events, put_failure=OSError("disk full"))
+        path = FakePath(events, write_failure=OSError("disk full"))
         collection = FakeCandidatesCollection(events)
-        persist = self._helpers_for(storage, collection)["persist_candidate_with_original_cv"]
+        persist = self._helpers_for(path, collection)["persist_candidate_with_original_cv"]
 
         with self.assertRaises(FakeHTTPException) as raised:
             asyncio.run(persist({"name": "Candidate"}, b"original", "candidate.pdf"))
 
         self.assertEqual(raised.exception.status_code, 500)
         self.assertNotIn("insert", events)
+        self.assertIn(("unlink", True), events)
 
-    def test_insert_failure_removes_previously_stored_original(self):
+    def test_insert_failure_removes_previously_written_original(self):
         events = []
-        storage = FakeStorage(events)
+        path = FakePath(events)
         collection = FakeCandidatesCollection(events, failure=RuntimeError("database unavailable"))
-        persist = self._helpers_for(storage, collection)["persist_candidate_with_original_cv"]
+        persist = self._helpers_for(path, collection)["persist_candidate_with_original_cv"]
 
         with self.assertRaises(RuntimeError):
             asyncio.run(persist({"name": "Candidate"}, b"original", "candidate.pdf"))
 
-        self.assertEqual(events[0][0], "put")
-        self.assertEqual(events[0][2], b"original")
-        self.assertEqual(events[1], "insert")
-        self.assertEqual(events[-1], ("delete", events[0][1], "local"))
+        self.assertEqual(events[:3], ["mkdir", ("write", b"original"), "insert"])
+        self.assertEqual(events[-1], ("unlink", True))
 
     def test_success_inserts_candidate_with_original_reference(self):
         events = []
-        storage = FakeStorage(events)
+        path = FakePath(events)
         collection = FakeCandidatesCollection(events)
-        persist = self._helpers_for(storage, collection)["persist_candidate_with_original_cv"]
+        persist = self._helpers_for(path, collection)["persist_candidate_with_original_cv"]
 
         candidate_id = asyncio.run(
             persist({"name": "Candidate"}, b"original", "candidate.pdf")
         )
 
-        key = f"media/candidates/{candidate_id}/original.pdf"
-        self.assertEqual(events, [("put", key, b"original", "application/pdf"), "insert"])
+        self.assertEqual(events, ["mkdir", ("write", b"original"), "insert"])
         self.assertEqual(collection.inserted["_id"], candidate_id)
-        self.assertEqual(collection.inserted["original_cv_storage_key"], key)
-        self.assertEqual(collection.inserted["original_cv_storage_backend"], "local")
+        self.assertEqual(
+            collection.inserted["original_cv_storage_key"],
+            f"media/candidates/{candidate_id}/original.pdf",
+        )
 
 
 if __name__ == "__main__":
