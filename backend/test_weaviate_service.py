@@ -19,7 +19,7 @@ def load_migration_helpers(namespace=None):
         for node in tree.body
         if (
             isinstance(node, ast.AsyncFunctionDef)
-            and node.name in {"migrate_collection", "migrate"}
+            and node.name in {"migrate_collection", "migrate", "run_migration"}
         )
         or (isinstance(node, ast.FunctionDef) and node.name == "main")
     ]
@@ -33,6 +33,16 @@ def load_migration_helpers(namespace=None):
     }
     exec(compile(module, str(source_path), "exec"), namespace)
     return namespace
+
+
+class FakeAsyncMongoClient:
+    """PyMongo's AsyncMongoClient.close() is a coroutine."""
+
+    def __init__(self, events):
+        self.events = events
+
+    async def close(self):
+        self.events.append("mongo-close")
 
 
 class FakeQuery:
@@ -342,7 +352,7 @@ class WeaviateServiceTests(unittest.TestCase):
 
     def test_standalone_main_closes_mongo_and_weaviate_on_success(self):
         events = []
-        mongo = SimpleNamespace(close=lambda: events.append("mongo-close"))
+        mongo = FakeAsyncMongoClient(events)
 
         async def migrate_success(**_kwargs):
             return {"candidates": self._empty_counts(), "jobs": self._empty_counts()}
@@ -357,11 +367,11 @@ class WeaviateServiceTests(unittest.TestCase):
         helpers["migrate"] = migrate_success
         with mock.patch("sys.argv", ["migration", "--dry-run"]):
             helpers["main"]()
-        self.assertEqual(events, ["weaviate-close", "mongo-close"])
+        self.assertEqual(events, ["mongo-close", "weaviate-close"])
 
     def test_standalone_main_closes_mongo_and_weaviate_on_failure(self):
         events = []
-        mongo = SimpleNamespace(close=lambda: events.append("mongo-close"))
+        mongo = FakeAsyncMongoClient(events)
 
         async def migrate_failure(**_kwargs):
             raise RuntimeError("MongoDB failed")
@@ -376,7 +386,7 @@ class WeaviateServiceTests(unittest.TestCase):
         helpers["migrate"] = migrate_failure
         with mock.patch("sys.argv", ["migration"]), self.assertRaises(RuntimeError):
             helpers["main"]()
-        self.assertEqual(events, ["weaviate-close", "mongo-close"])
+        self.assertEqual(events, ["mongo-close", "weaviate-close"])
 
     @staticmethod
     def _empty_counts():

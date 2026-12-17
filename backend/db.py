@@ -7,7 +7,7 @@ creating its own connection — one connection, reused everywhere.
 """
 
 import os
-from motor.motor_asyncio import AsyncIOMotorClient
+from pymongo import AsyncMongoClient
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -19,7 +19,7 @@ if not MONGODB_URI:
         "Add it as MONGODB_URI=mongodb+srv://... before running the app."
     )
 
-mongo_client = AsyncIOMotorClient(MONGODB_URI)
+mongo_client = AsyncMongoClient(MONGODB_URI)
 db = mongo_client["recruitment_ai"]
 
 # Collections

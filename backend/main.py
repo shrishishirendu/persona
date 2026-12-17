@@ -7,7 +7,7 @@ built and validated in match_core_v3.py — this file just wraps it in
 endpoints and stores results in MongoDB instead of a local JSON file.
 
 Setup (run once):
-    pip install fastapi uvicorn motor pymongo python-multipart
+    pip install fastapi uvicorn pymongo python-multipart
 
 Run the server:
     uvicorn main:app --reload
@@ -932,7 +932,8 @@ async def search_candidate_vectors(
     """Return candidate Mongo documents in vector-score order."""
     if VECTOR_BACKEND == "mongodb":
         pipeline = build_vector_search_pipeline(query_vector, result_limit)
-        return await candidates_collection.aggregate(pipeline).to_list(length=None)
+        cursor = await candidates_collection.aggregate(pipeline)
+        return await cursor.to_list(length=None)
 
     vector_results = await asyncio.to_thread(
         search_weaviate_candidates, query_vector, weaviate_overfetch_limit(result_limit)
@@ -949,7 +950,8 @@ async def search_job_vectors(
     """Return job Mongo documents in vector-score order."""
     if VECTOR_BACKEND == "mongodb":
         pipeline = build_vector_search_pipeline(query_vector, result_limit)
-        return await jobs_collection.aggregate(pipeline).to_list(length=None)
+        cursor = await jobs_collection.aggregate(pipeline)
+        return await cursor.to_list(length=None)
 
     vector_results = await asyncio.to_thread(
         search_weaviate_jobs, query_vector, weaviate_overfetch_limit(result_limit)
@@ -1064,7 +1066,7 @@ async def deduplicate_match_documents() -> None:
         {"$match": {"count": {"$gt": 1}}},
     ]
 
-    async for group in matches_collection.aggregate(pipeline):
+    async for group in await matches_collection.aggregate(pipeline):
         duplicate_ids = [match_id for match_id in group["ids"] if match_id != group["keep_id"]]
         if duplicate_ids:
             await matches_collection.delete_many({"_id": {"$in": duplicate_ids}})
