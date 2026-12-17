@@ -67,12 +67,15 @@ from object_storage import (
     VERCEL_BLOB_STORAGE_BACKEND,
     ObjectStorage,
 )
-from recording_observations import (
+from analysis_client import (
     OBSERVATION_SCHEMA_VERSION,
+    RecordingNotFound,
+    analysis_mode,
     analyze_head_pose,
     analyze_speakers,
-    recording_analysis_startup_status,
+    probe_video,
     unavailable_recording_observations,
+    uses_remote_blob_fetch,
 )
 from weaviate_service import (
     close_weaviate,
@@ -288,23 +291,6 @@ def resolve_candidate_cv_storage_key(storage_key: str) -> Optional[Path]:
     ):
         return None
     return _safe_media_path(CANDIDATE_MEDIA_ROOT, key.parts[2], key.parts[3])
-
-
-def get_video_duration_seconds(video_path: str) -> Optional[float]:
-    """Best-effort video duration from OpenCV metadata."""
-    try:
-        import cv2
-        cap = cv2.VideoCapture(video_path)
-        if not cap.isOpened():
-            return None
-        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        fps = cap.get(cv2.CAP_PROP_FPS) or 0
-        cap.release()
-        if total_frames <= 0 or fps <= 0:
-            return None
-        return round(total_frames / fps, 1)
-    except Exception:
-        return None
 
 
 def response_has_video(response: dict) -> bool:
@@ -1055,20 +1041,8 @@ async def upsert_match(job_id: ObjectId, candidate_id: ObjectId, match_score: fl
 
 @app.on_event("startup")
 async def log_startup_status_and_connect_vectors() -> None:
-    analysis_status = recording_analysis_startup_status()
-    print(
-        "[recording observations] startup "
-        f"face_package={analysis_status['face_landmarker_package']} "
-        f"face_model={analysis_status['face_landmarker_model']} "
-        f"face_model_configured_path={analysis_status['face_landmarker_configured_path'] or 'unset'} "
-        f"face_model_resolved_path={analysis_status['face_landmarker_resolved_path']} "
-        f"face_model_exists={analysis_status['face_landmarker_model_exists']} "
-        f"face_model_size_bytes={analysis_status['face_landmarker_model_size_bytes']} "
-        f"face_model_packaged_fallback={analysis_status['face_landmarker_used_packaged_fallback']} "
-        f"speaker_package={analysis_status['speaker_diarization_package']} "
-        f"speaker_token={analysis_status['speaker_diarization_token']} "
-        f"speaker_model={analysis_status['speaker_diarization_model']}"
-    )
+    # Model/package status now lives in the analysis service (GET /v1/status).
+    print(f"[recording observations] startup analysis_mode={analysis_mode()}")
     # Dedupe and index creation live in scripts/migrate.py (ARCHITECTURE.md A5);
     # run it after deploys that change indexes. Keep this hook free of DB work.
     if VECTOR_BACKEND == "weaviate":
@@ -1915,8 +1889,12 @@ async def process_stored_video_response(
             file=video_file,
         )
     transcript = transcription.text
-    frames_b64 = extract_video_frames(str(video_path), num_frames=6)
-    video_duration_seconds = get_video_duration_seconds(str(video_path))
+    frames_b64, video_duration_seconds = await probe_video(
+        video_path,
+        storage_key=video_storage_key,
+        storage_backend=video_storage_backend,
+        num_frames=6,
+    )
 
     video_url = f"/interviews/by-match/{str(interview['match_id'])}/responses/{question_index}/video"
     response_doc = {
@@ -2083,119 +2061,6 @@ async def submit_video_response(token: str, video: UploadFile = File(...)):
         )
     finally:
         tmp_path.unlink(missing_ok=True)
-
-
-def extract_video_frames(video_path: str, num_frames: int = 6) -> list[str]:
-    """
-    Extract multiple frames from a video using OpenCV.
-    Returns a list of base64-encoded JPEG strings.
-
-    For a 30-second answer, extracts frames at evenly spaced intervals
-    giving GPT-4o Vision a temporal view of the candidate's presentation,
-    not just a single snapshot.
-
-    Returns empty list if OpenCV is unavailable or video cannot be read.
-    """
-    cap = None
-    try:
-        import cv2
-        cap = cv2.VideoCapture(video_path)
-        if not cap.isOpened():
-            print("[video] OpenCV could not open the uploaded video")
-            return []
-
-        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        fps = cap.get(cv2.CAP_PROP_FPS) or 25
-        duration_sec = total_frames / fps
-
-        if total_frames == 0 or duration_sec < 1:
-            return []
-
-        # Skip the first 1 second (candidate settling) and last 1 second
-        start_sec = min(1.0, duration_sec * 0.1)
-        end_sec = max(start_sec + 1, duration_sec - 1.0)
-
-        # Evenly spaced sample points
-        sample_times = [
-            start_sec + (end_sec - start_sec) * i / (num_frames - 1)
-            for i in range(num_frames)
-        ] if num_frames > 1 else [duration_sec / 2]
-
-        # Read forward instead of seeking by timestamp. Browser-generated VP9
-        # WebMs commonly expose a 1/1000 time base and no average frame rate.
-        # OpenCV can decode them sequentially but CAP_PROP_POS_MSEC seeks fail.
-        frames_b64 = []
-        next_sample_index = 0
-        frame_index = 0
-        fallback_fps = fps if 1 <= fps <= 240 else 30.0
-        while next_sample_index < len(sample_times):
-            ret, frame = cap.read()
-            if not ret:
-                break
-
-            decoded_time = float(cap.get(cv2.CAP_PROP_POS_MSEC) or 0) / 1000.0
-            timestamp = (
-                decoded_time
-                if decoded_time > 0 or frame_index == 0
-                else frame_index / fallback_fps
-            )
-            frame_index += 1
-            if timestamp + 1e-6 < sample_times[next_sample_index]:
-                continue
-
-            # Resize to reduce payload size - 480p is enough for presentation analysis
-            h, w = frame.shape[:2]
-            if w > 640:
-                scale = 640 / w
-                frame = cv2.resize(frame, (640, int(h * scale)))
-
-            # Mirror the frame (front camera is typically mirrored)
-            frame = cv2.flip(frame, 1)
-
-            # Encode as JPEG
-            success, buffer = cv2.imencode(
-                ".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 75]
-            )
-            if success:
-                frames_b64.append(
-                    base64.b64encode(buffer).decode("utf-8")
-                )
-            next_sample_index += 1
-
-        print(f"[video] Extracted {len(frames_b64)} frames from {duration_sec:.1f}s video")
-        return frames_b64
-
-    except ImportError:
-        print("[video] OpenCV not installed - skipping frame extraction")
-        return []
-    except Exception as e:
-        print(f"[video] Frame extraction error: {e}")
-        return []
-    finally:
-        if cap is not None:
-            cap.release()
-
-
-def backfill_missing_video_frames(
-    responses: list[dict], num_frames: int = 6
-) -> list[dict]:
-    """Recover legacy empty frame snapshots from the unchanged stored recording."""
-    updated = []
-    for response in responses:
-        next_response = dict(response)
-        if not next_response.get("frames_b64"):
-            recording_path = resolve_stored_interview_video_path(next_response)
-            if recording_path and recording_path.is_file():
-                frames_b64 = extract_video_frames(str(recording_path), num_frames=num_frames)
-                if frames_b64:
-                    next_response["frames_b64"] = frames_b64
-                    print(
-                        "[video] Backfilled sampled frames "
-                        f"q={next_response.get('question_index')} frames={len(frames_b64)}"
-                    )
-        updated.append(next_response)
-    return updated
-
 
 
 VIDEO_QUALITY_VALUES = {"good", "acceptable", "poor", "unknown"}
@@ -2910,8 +2775,15 @@ async def run_claimed_video_assessment(token: str, interview: dict, claim_id: st
         materialized_recording = None
         recording_path = None
         observation_started = datetime.now(timezone.utc)
+        # With a remote analysis service, Blob recordings are fetched by the
+        # service itself, so the main API does not download them first.
+        remote_blob_fetch = uses_remote_blob_fetch(
+            response.get("video_storage_backend"), response.get("video_storage_key")
+        )
         try:
-            if (
+            if remote_blob_fetch:
+                pass
+            elif (
                 response.get("video_storage_key")
                 and response.get("video_storage_backend") == VERCEL_BLOB_STORAGE_BACKEND
             ):
@@ -2937,26 +2809,32 @@ async def run_claimed_video_assessment(token: str, interview: dict, claim_id: st
                 f"error_type={type(storage_error).__name__}"
             )
 
-        if not recording_path or not recording_path.is_file():
-            observation = unavailable_recording_observations(
-                "no_recording",
-                "No stored recording was available for presentation or speaker observations.",
-            )[observation_name]
+        no_recording_observation = unavailable_recording_observations(
+            "no_recording",
+            "No stored recording was available for presentation or speaker observations.",
+        )[observation_name]
+        if not remote_blob_fetch and (not recording_path or not recording_path.is_file()):
+            observation = no_recording_observation
         else:
+            recording_ref = {
+                "storage_key": response.get("video_storage_key"),
+                "storage_backend": response.get("video_storage_backend"),
+            }
             try:
                 if observation_stage == "head" and not response.get("frames_b64"):
-                    response["frames_b64"] = extract_video_frames(
-                        str(recording_path),
+                    response["frames_b64"], _duration = await probe_video(
+                        recording_path,
                         num_frames=6,
+                        **recording_ref,
                     )
                 if observation_stage == "head":
                     head_started = time.monotonic()
-                    observation = analyze_head_pose(str(recording_path))
+                    observation = await analyze_head_pose(recording_path, **recording_ref)
                     observation_timing_totals["head_analysis_seconds"] = (
                         time.monotonic() - head_started
                     )
                 else:
-                    observation = analyze_speakers(str(recording_path))
+                    observation = await analyze_speakers(recording_path, **recording_ref)
                     speaker_timing = observation.pop("_timing", {})
                     for timing_name in (
                         "ffmpeg_seconds",
@@ -2968,6 +2846,8 @@ async def run_claimed_video_assessment(token: str, interview: dict, claim_id: st
                         observation_timing_totals[timing_name] = float(
                             speaker_timing.get(timing_name, 0.0) or 0.0
                         )
+            except RecordingNotFound:
+                observation = no_recording_observation
             except Exception as observation_error:
                 print(
                     f"[recording observations] {observation_stage} stage failed "

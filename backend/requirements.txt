@@ -1,21 +1,8 @@
 # Generated from uv.lock, the source of truth (ARCHITECTURE.md A13). Do not edit by hand.
 # Regenerate after changing pyproject.toml and running `uv lock`:
-#   uv export --frozen --format requirements.txt --no-hashes --no-dev --no-emit-project | tail -n +3 > body.txt
-#   then replace everything below the find-links lines with body.txt.
---find-links https://download.pytorch.org/whl/cpu/torch/
---find-links https://download.pytorch.org/whl/cpu/torchaudio/
---find-links https://download.pytorch.org/whl/cpu/torchcodec/
+#   uv export --frozen --format requirements.txt --no-hashes --no-dev --no-emit-project | tail -n +3
+#   and put the output below these header lines.
 
-absl-py==2.5.0
-    # via mediapipe
-aiohappyeyeballs==2.7.1
-    # via aiohttp
-aiohttp==3.14.3
-    # via fsspec
-aiosignal==1.4.0
-    # via aiohttp
-alembic==1.19.1
-    # via optuna
 annotated-doc==0.0.5
     # via fastapi
 annotated-types==0.8.0
@@ -35,10 +22,6 @@ argon2-cffi==25.1.0
     # via recruitment-ai-backend
 argon2-cffi-bindings==26.1.0
     # via argon2-cffi
-asteroid-filterbanks==0.4.0
-    # via pyannote-audio
-attrs==26.1.0
-    # via aiohttp
 authlib==1.8.0
     # via weaviate-client
 cbor2==6.1.4
@@ -47,72 +30,28 @@ certifi==2026.7.22
     # via
     #   httpcore
     #   httpx
-    #   mediapipe
-    #   requests
 cffi==2.1.1
     # via
     #   argon2-cffi-bindings
     #   cryptography
-    #   sounddevice
 charset-normalizer==3.5.1
-    # via
-    #   reportlab
-    #   requests
+    # via reportlab
 click==8.5.0
-    # via
-    #   huggingface-hub
-    #   uvicorn
-cloudpickle==3.1.2
-    # via joblib
-colorlog==6.12.0
-    # via optuna
-contourpy==1.3.3
-    # via matplotlib
+    # via uvicorn
 cryptography==50.0.1
     # via
     #   authlib
     #   joserfc
-cycler==0.12.1
-    # via matplotlib
 dnspython==2.8.0
     # via
     #   email-validator
     #   pymongo
-einops==0.8.2
-    # via pyannote-audio
 email-validator==2.3.0
     # via recruitment-ai-backend
 fastapi==0.141.1
     # via recruitment-ai-backend
-filelock==3.32.5
-    # via
-    #   huggingface-hub
-    #   pyannote-pipeline
-    #   torch
-flatbuffers==25.12.19
-    # via mediapipe
-fonttools==4.64.0
-    # via matplotlib
-frozenlist==1.8.0
-    # via
-    #   aiohttp
-    #   aiosignal
-fsspec==2026.7.0
-    # via
-    #   huggingface-hub
-    #   lightning
-    #   pytorch-lightning
-    #   torch
-googleapis-common-protos==1.75.2
-    # via
-    #   opentelemetry-exporter-otlp-proto-grpc
-    #   opentelemetry-exporter-otlp-proto-http
-greenlet==3.5.5 ; platform_machine == 'AMD64' or platform_machine == 'WIN32' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'ppc64le' or platform_machine == 'win32' or platform_machine == 'x86_64'
-    # via sqlalchemy
 grpcio==1.78.0
-    # via
-    #   opentelemetry-exporter-otlp-proto-grpc
-    #   weaviate-client
+    # via weaviate-client
 h11==0.16.0
     # via
     #   httpcore
@@ -120,8 +59,6 @@ h11==0.16.0
     #   uvicorn
 h2==4.4.1
     # via httpx
-hf-xet==1.6.0 ; platform_machine == 'AMD64' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64'
-    # via huggingface-hub
 hpack==4.2.0
     # via h2
 httpcore==1.0.9
@@ -130,7 +67,7 @@ httpcore2==2.12.0
     # via httpx2
 httpx==0.28.1
     # via
-    #   huggingface-hub
+    #   recruitment-ai-backend
     #   vercel
     #   vercel-cache
     #   vercel-internal-core
@@ -141,8 +78,6 @@ httpx==0.28.1
     #   weaviate-client
 httpx2==2.12.0
     # via openai
-huggingface-hub==1.29.0
-    # via pyannote-audio
 hyperframe==6.1.0
     # via h2
 idna==3.19
@@ -151,159 +86,24 @@ idna==3.19
     #   email-validator
     #   httpx
     #   httpx2
-    #   requests
-    #   yarl
-imageio-ffmpeg==0.6.0
-    # via recruitment-ai-backend
-jinja2==3.1.6
-    # via torch
 jiter==0.16.0
     # via openai
-joblib==1.6.0
-    # via scikit-learn
 joserfc==1.7.5
     # via authlib
-julius==0.2.8
-    # via torch-audiomentations
-kiwisolver==1.5.1
-    # via matplotlib
-lightning==2.6.5
-    # via pyannote-audio
-lightning-utilities==0.15.3
-    # via
-    #   lightning
-    #   pytorch-lightning
-    #   torchmetrics
 lxml==6.1.2
     # via python-docx
-mako==1.4.1
-    # via alembic
-markdown-it-py==4.2.0
-    # via rich
-markupsafe==3.0.3
-    # via
-    #   jinja2
-    #   mako
-matplotlib==3.11.1
-    # via
-    #   mediapipe
-    #   pyannote-audio
-mdurl==0.1.2
-    # via markdown-it-py
-mediapipe==1.0.0
-    # via recruitment-ai-backend
-mpmath==1.3.0
-    # via sympy
-multidict==6.7.1
-    # via
-    #   aiohttp
-    #   yarl
-narwhals==2.25.0
-    # via scikit-learn
-networkx==3.6.1
-    # via torch
 numpy==2.5.2
-    # via
-    #   asteroid-filterbanks
-    #   contourpy
-    #   matplotlib
-    #   mediapipe
-    #   opencv-contrib-python-headless
-    #   optuna
-    #   pandas
-    #   pyannote-core
-    #   pyannote-metrics
-    #   pytorch-metric-learning
-    #   recruitment-ai-backend
-    #   scikit-learn
-    #   scipy
-    #   torchmetrics
+    # via recruitment-ai-backend
 openai==3.6.0
     # via recruitment-ai-backend
-opencv-contrib-python-headless==5.0.0.93
-    # via recruitment-ai-backend
-opentelemetry-api==1.44.0
-    # via
-    #   opentelemetry-exporter-otlp-proto-grpc
-    #   opentelemetry-exporter-otlp-proto-http
-    #   opentelemetry-sdk
-    #   opentelemetry-semantic-conventions
-    #   pyannote-audio
-opentelemetry-exporter-otlp==1.44.0
-    # via pyannote-audio
-opentelemetry-exporter-otlp-proto-common==1.44.0
-    # via
-    #   opentelemetry-exporter-otlp-proto-grpc
-    #   opentelemetry-exporter-otlp-proto-http
-opentelemetry-exporter-otlp-proto-grpc==1.44.0
-    # via opentelemetry-exporter-otlp
-opentelemetry-exporter-otlp-proto-http==1.44.0
-    # via opentelemetry-exporter-otlp
-opentelemetry-proto==1.44.0
-    # via
-    #   opentelemetry-exporter-otlp-proto-common
-    #   opentelemetry-exporter-otlp-proto-grpc
-    #   opentelemetry-exporter-otlp-proto-http
-opentelemetry-sdk==1.44.0
-    # via
-    #   opentelemetry-exporter-otlp-proto-grpc
-    #   opentelemetry-exporter-otlp-proto-http
-    #   pyannote-audio
-opentelemetry-semantic-conventions==0.65b0
-    # via opentelemetry-sdk
-optuna==4.9.0
-    # via pyannote-pipeline
 packaging==26.3
-    # via
-    #   huggingface-hub
-    #   lightning
-    #   lightning-utilities
-    #   matplotlib
-    #   optuna
-    #   pytorch-lightning
-    #   torch-pitch-shift
-    #   torchmetrics
-    #   weaviate-client
-pandas==3.0.5
-    # via
-    #   pyannote-core
-    #   pyannote-database
-    #   pyannote-metrics
+    # via weaviate-client
 pillow==12.3.0
     # via
-    #   matplotlib
     #   recruitment-ai-backend
     #   reportlab
-primepy==1.3
-    # via torch-pitch-shift
-propcache==0.5.2
-    # via
-    #   aiohttp
-    #   yarl
 protobuf==6.33.6
-    # via
-    #   googleapis-common-protos
-    #   opentelemetry-proto
-    #   weaviate-client
-pyannote-audio==4.0.7
-    # via recruitment-ai-backend
-pyannote-core==6.0.1
-    # via
-    #   pyannote-audio
-    #   pyannote-database
-    #   pyannote-metrics
-    #   pyannote-pipeline
-pyannote-database==6.1.1
-    # via
-    #   pyannote-audio
-    #   pyannote-metrics
-    #   pyannote-pipeline
-pyannote-metrics==4.1
-    # via pyannote-audio
-pyannote-pipeline==4.0.0
-    # via pyannote-audio
-pyannoteai-sdk==0.4.0
-    # via pyannote-audio
+    # via weaviate-client
 pycparser==3.0 ; implementation_name != 'PyPy'
     # via cffi
 pydantic==2.13.5
@@ -315,20 +115,12 @@ pydantic==2.13.5
     #   weaviate-client
 pydantic-core==2.46.5
     # via pydantic
-pygments==2.21.0
-    # via rich
 pyjwt==2.13.0
     # via recruitment-ai-backend
 pymongo==4.17.0
     # via recruitment-ai-backend
-pyparsing==3.3.2
-    # via matplotlib
 pypdf==6.16.2
     # via recruitment-ai-backend
-python-dateutil==2.9.0.post0
-    # via
-    #   matplotlib
-    #   pandas
 python-docx==1.2.0
     # via recruitment-ai-backend
 python-dotenv==1.2.3
@@ -339,133 +131,33 @@ python-multipart==0.0.32
     # via
     #   recruitment-ai-backend
     #   vercel-queue
-pytorch-lightning==2.6.5
-    # via lightning
-pytorch-metric-learning==2.9.0
-    # via pyannote-audio
-pyyaml==6.0.3
-    # via
-    #   huggingface-hub
-    #   lightning
-    #   optuna
-    #   pyannote-database
-    #   pyannote-pipeline
-    #   pytorch-lightning
 reportlab==5.0.1
     # via recruitment-ai-backend
-requests==2.34.2
-    # via
-    #   opentelemetry-exporter-otlp-proto-http
-    #   pyannoteai-sdk
-rich==15.0.0
-    # via pyannote-audio
-safetensors==0.8.0
-    # via pyannote-audio
-scikit-learn==1.9.0
-    # via
-    #   pyannote-metrics
-    #   pytorch-metric-learning
-scipy==1.18.1
-    # via
-    #   pyannote-metrics
-    #   scikit-learn
-setuptools==81.0.0
-    # via torch
-six==1.17.0
-    # via python-dateutil
 sniffio==1.3.1
     # via openai
-sortedcontainers==2.4.0
-    # via pyannote-core
-sounddevice==0.5.6
-    # via mediapipe
-sqlalchemy==2.0.52
-    # via
-    #   alembic
-    #   optuna
 starlette==1.6.0
     # via fastapi
-sympy==1.14.0
-    # via torch
-threadpoolctl==3.6.0
-    # via scikit-learn
-torch==2.11.0+cpu
-    # via
-    #   asteroid-filterbanks
-    #   julius
-    #   lightning
-    #   pyannote-audio
-    #   pytorch-lightning
-    #   pytorch-metric-learning
-    #   recruitment-ai-backend
-    #   torch-audiomentations
-    #   torch-pitch-shift
-    #   torchmetrics
-torch-audiomentations==0.12.0
-    # via pyannote-audio
-torch-pitch-shift==1.2.5
-    # via torch-audiomentations
-torchaudio==2.11.0+cpu
-    # via
-    #   pyannote-audio
-    #   recruitment-ai-backend
-    #   torch-audiomentations
-    #   torch-pitch-shift
-torchcodec==0.16.0+cpu
-    # via
-    #   pyannote-audio
-    #   recruitment-ai-backend
-torchmetrics==1.9.0
-    # via
-    #   lightning
-    #   pyannote-audio
-    #   pytorch-lightning
-tqdm==4.70.0
-    # via
-    #   huggingface-hub
-    #   lightning
-    #   optuna
-    #   pyannote-pipeline
-    #   pytorch-lightning
-    #   pytorch-metric-learning
 truststore==0.10.4
     # via
     #   httpcore2
     #   httpx2
 typing-extensions==4.16.0
     # via
-    #   aiohttp
-    #   aiosignal
-    #   alembic
     #   anyio
-    #   asteroid-filterbanks
     #   fastapi
     #   grpcio
     #   httpx2
-    #   huggingface-hub
-    #   lightning
-    #   lightning-utilities
     #   openai
-    #   opentelemetry-api
-    #   opentelemetry-exporter-otlp-proto-grpc
-    #   opentelemetry-exporter-otlp-proto-http
-    #   opentelemetry-sdk
-    #   opentelemetry-semantic-conventions
     #   pydantic
     #   pydantic-core
     #   python-docx
-    #   pytorch-lightning
-    #   sqlalchemy
     #   starlette
-    #   torch
     #   typing-inspection
     #   vercel-queue
 typing-inspection==0.4.4
     # via
     #   fastapi
     #   pydantic
-urllib3==2.7.0
-    # via requests
 uvicorn==0.52.4
     # via recruitment-ai-backend
 validators==0.35.0
@@ -503,5 +195,3 @@ weaviate-client==4.22.0
     # via recruitment-ai-backend
 websockets==16.1.1
     # via vercel
-yarl==1.24.5
-    # via aiohttp

@@ -4,12 +4,16 @@ node_modules/
 .venv/
 backend/.venv/
 backend/venv/
+analysis/.venv/
+analysis/venv/
 
 # Python caches and local tool caches
 **/__pycache__/
 **/*.py[cod]
 backend/.cache/
 backend/**/.cache/
+analysis/.cache/
+analysis/**/.cache/
 
 # Runtime uploads and generated media are external application data, not code.
 backend/media/
