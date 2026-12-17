@@ -4,7 +4,7 @@ AI-powered recruitment platform that matches CVs against job descriptions using 
 
 ## Architecture
 
-- **Backend**: FastAPI on Render
+- **Backend**: FastAPI, deployed as a Python service on Vercel (`vercel.json` routes `/api/backend/*` to it)
 - **Frontend**: Next.js (App Router, TypeScript, Tailwind CSS)
 - **Database**: MongoDB Atlas (free M0 tier)
 - **Vector Search**: MongoDB Atlas Vector Search (`autoembed_index` on `candidates` and `jobs` collections)
@@ -18,7 +18,7 @@ AI-powered recruitment platform that matches CVs against job descriptions using 
 - `candidates` — parsed CVs with embeddings
 - `matches` — all-to-all match records with scores, status, and cached analysis
 - `generated_profiles` — GPT-uplifted candidate profiles
-- `interviews` — AI interview sessions (future feature)
+- `interviews` — AI video interview sessions, answers and assessments
 
 ## Pipeline Status
 
@@ -28,10 +28,12 @@ AI-powered recruitment platform that matches CVs against job descriptions using 
 
 ```bash
 cd backend
-pip install -r requirements.txt
+python -m venv .venv
+.venv/bin/pip install -r requirements.txt   # Windows: .venv\Scripts\pip
 cp .env.example .env
-# Fill in OPENAI_API_KEY and MONGODB_URI in .env
+# Fill in OPENAI_API_KEY and MONGODB_URI in .env (startup needs a reachable MongoDB)
 uvicorn main:app --reload
+python -m pytest -q                         # tests; do not use `unittest discover` (test.py sends a real email)
 ```
 
 API docs at: http://127.0.0.1:8000/docs
@@ -39,10 +41,10 @@ API docs at: http://127.0.0.1:8000/docs
 ## Frontend Setup
 
 ```bash
-cd frontend
-npm install
+# from the repository root
+npm ci
 cp .env.local.example .env.local
-# Fill in NEXT_PUBLIC_API_URL in .env.local
+# NEXT_PUBLIC_API_URL=http://127.0.0.1:8000 for local development
 npm run dev
 ```
 

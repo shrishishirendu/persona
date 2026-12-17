@@ -8,7 +8,8 @@ __pycache__/
 *.pyc
 .venv/
 .pytest_cache/
-# env and secrets
+# env and secrets (backend/.env is covered by .env; listed for clarity)
+backend/.env
 .env
 .env.*
 !.env.example
