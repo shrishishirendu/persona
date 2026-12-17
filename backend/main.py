@@ -7,7 +7,7 @@ built and validated in match_core_v3.py — this file just wraps it in
 endpoints and stores results in MongoDB instead of a local JSON file.
 
 Setup (run once):
-    pip install fastapi uvicorn motor pymongo python-multipart
+    pip install fastapi uvicorn pymongo python-multipart
 
 Run the server:
     uvicorn main:app --reload
@@ -41,7 +41,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
-from openai import OpenAI
+from openai import AsyncOpenAI
 from dotenv import load_dotenv
 
 from prompts import (
@@ -85,7 +85,8 @@ from weaviate_service import (
 )
 
 load_dotenv()
-client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+# One shared async client: sync OpenAI calls inside async endpoints block the event loop.
+client = AsyncOpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000")
 BACKEND_DIR = Path(__file__).resolve().parent
@@ -448,9 +449,9 @@ app.include_router(auth_router)
 # Shared GPT + embedding helpers (same logic as match_core_v3.py)
 # ---------------------------------------------------------------------------
 
-def parse_jd(raw_text: str, filename: str) -> list[dict]:
+async def parse_jd(raw_text: str, filename: str) -> list[dict]:
     prompt = build_jd_parse_prompt(raw_text, filename)
-    response = client.chat.completions.create(
+    response = await client.chat.completions.create(
         model=CHAT_MODEL,
         messages=[{"role": "user", "content": prompt}],
         temperature=0,
@@ -458,9 +459,9 @@ def parse_jd(raw_text: str, filename: str) -> list[dict]:
     return json.loads(response.choices[0].message.content)["roles"]
 
 
-def parse_cv(raw_text: str) -> dict:
+async def parse_cv(raw_text: str) -> dict:
     prompt = build_cv_parse_prompt(raw_text)
-    response = client.chat.completions.create(
+    response = await client.chat.completions.create(
         model=CHAT_MODEL,
         messages=[{"role": "user", "content": prompt}],
         temperature=0,
@@ -468,8 +469,8 @@ def parse_cv(raw_text: str) -> dict:
     return json.loads(response.choices[0].message.content)
 
 
-def get_embedding(text: str) -> list[float]:
-    response = client.embeddings.create(model=EMBED_MODEL, input=text)
+async def get_embedding(text: str) -> list[float]:
+    response = await client.embeddings.create(model=EMBED_MODEL, input=text)
     return response.data[0].embedding
 
 
@@ -932,7 +933,8 @@ async def search_candidate_vectors(
     """Return candidate Mongo documents in vector-score order."""
     if VECTOR_BACKEND == "mongodb":
         pipeline = build_vector_search_pipeline(query_vector, result_limit)
-        return await candidates_collection.aggregate(pipeline).to_list(length=None)
+        cursor = await candidates_collection.aggregate(pipeline)
+        return await cursor.to_list(length=None)
 
     vector_results = await asyncio.to_thread(
         search_weaviate_candidates, query_vector, weaviate_overfetch_limit(result_limit)
@@ -949,7 +951,8 @@ async def search_job_vectors(
     """Return job Mongo documents in vector-score order."""
     if VECTOR_BACKEND == "mongodb":
         pipeline = build_vector_search_pipeline(query_vector, result_limit)
-        return await jobs_collection.aggregate(pipeline).to_list(length=None)
+        cursor = await jobs_collection.aggregate(pipeline)
+        return await cursor.to_list(length=None)
 
     vector_results = await asyncio.to_thread(
         search_weaviate_jobs, query_vector, weaviate_overfetch_limit(result_limit)
@@ -1050,28 +1053,8 @@ async def upsert_match(job_id: ObjectId, candidate_id: ObjectId, match_score: fl
         await matches_collection.update_one(match_filter, {"$set": update["$set"]})
 
 
-async def deduplicate_match_documents() -> None:
-    pipeline = [
-        {"$sort": {"updated_at": -1, "created_at": -1}},
-        {
-            "$group": {
-                "_id": {"job_id": "$job_id", "candidate_id": "$candidate_id"},
-                "keep_id": {"$first": "$_id"},
-                "ids": {"$push": "$_id"},
-                "count": {"$sum": 1},
-            }
-        },
-        {"$match": {"count": {"$gt": 1}}},
-    ]
-
-    async for group in matches_collection.aggregate(pipeline):
-        duplicate_ids = [match_id for match_id in group["ids"] if match_id != group["keep_id"]]
-        if duplicate_ids:
-            await matches_collection.delete_many({"_id": {"$in": duplicate_ids}})
-
-
 @app.on_event("startup")
-async def ensure_match_uniqueness() -> None:
+async def log_startup_status_and_connect_vectors() -> None:
     analysis_status = recording_analysis_startup_status()
     print(
         "[recording observations] startup "
@@ -1086,32 +1069,8 @@ async def ensure_match_uniqueness() -> None:
         f"speaker_token={analysis_status['speaker_diarization_token']} "
         f"speaker_model={analysis_status['speaker_diarization_model']}"
     )
-    await deduplicate_match_documents()
-    await matches_collection.create_index(
-        [("job_id", 1), ("candidate_id", 1)],
-        unique=True,
-        name="unique_job_candidate_match",
-    )
-    await generated_profiles_collection.create_index(
-        [("match_id", 1)],
-        unique=True,
-        name="unique_profile_match",
-    )
-    await recruiter_users_collection.create_index(
-        [("email_normalized", 1)],
-        unique=True,
-        name="unique_recruiter_email",
-    )
-    await password_reset_tokens_collection.create_index(
-        [("token_hash", 1)],
-        unique=True,
-        name="unique_password_reset_token",
-    )
-    await password_reset_tokens_collection.create_index(
-        [("expires_at", 1)],
-        expireAfterSeconds=0,
-        name="expire_password_reset_tokens",
-    )
+    # Dedupe and index creation live in scripts/migrate.py (ARCHITECTURE.md A5);
+    # run it after deploys that change indexes. Keep this hook free of DB work.
     if VECTOR_BACKEND == "weaviate":
         try:
             await asyncio.to_thread(connect_to_weaviate)
@@ -1247,7 +1206,7 @@ async def analyse_match(match_id: str):
             expanded_job_skills = [expand_skill_abbreviations(s) for s in job_skills]
             expanded_cand_skills = [expand_skill_abbreviations(s) for s in cand_skills]
             all_skills_to_embed = expanded_job_skills + expanded_cand_skills
-            embed_response = client.embeddings.create(
+            embed_response = await client.embeddings.create(
                 model=EMBED_MODEL, input=all_skills_to_embed
             )
             embeddings = [r.embedding for r in embed_response.data]
@@ -1292,7 +1251,7 @@ async def analyse_match(match_id: str):
         try:
             # Embed job domain against candidate domains
             domain_texts = [job_domain] + cand_domains
-            domain_embeds = client.embeddings.create(
+            domain_embeds = await client.embeddings.create(
                 model=EMBED_MODEL, input=domain_texts
             )
             domain_vecs = [r.embedding for r in domain_embeds.data]
@@ -1363,7 +1322,7 @@ Return ONLY valid JSON, no markdown, no code fences:
   ]
 }}"""
 
-    response = client.chat.completions.create(
+    response = await client.chat.completions.create(
         model="gpt-4o",          # use the stronger model for reasoning
         messages=[{"role": "user", "content": prompt}],
         temperature=0.3,
@@ -1443,7 +1402,7 @@ async def get_skill_analysis(match_id: str):
             expanded_job_skills = [expand_skill_abbreviations(s) for s in job_skills]
             expanded_cand_skills = [expand_skill_abbreviations(s) for s in cand_skills]
             all_skills = expanded_job_skills + expanded_cand_skills
-            embed_response = client.embeddings.create(model=EMBED_MODEL, input=all_skills)
+            embed_response = await client.embeddings.create(model=EMBED_MODEL, input=all_skills)
             embeddings = [r.embedding for r in embed_response.data]
             job_embeddings = embeddings[:len(job_skills)]
             cand_embeddings = embeddings[len(job_skills):]
@@ -1528,7 +1487,7 @@ For behavioural questions, reference the job domain ({job_domain}) and expected 
 Return ONLY a valid JSON array of exactly 5 question strings. No other text, no numbering, no markdown.
 Example format: ["Question one?", "Question two?", "Question three?", "Question four?", "Question five?"]"""
 
-    q_response = client.chat.completions.create(
+    q_response = await client.chat.completions.create(
         model="gpt-4o",          # use stronger model for question quality
         messages=[{"role": "user", "content": prompt}],
         temperature=0.6,          # slight creativity for varied questions
@@ -1812,7 +1771,7 @@ async def get_question_audio(token: str, question_index: int):
     questions = interview.get("questions", [])
     if question_index >= len(questions):
         raise HTTPException(400, "Question index out of range")
-    speech = client.audio.speech.create(
+    speech = await client.audio.speech.create(
         model="tts-1",
         voice="nova",
         input=questions[question_index],
@@ -1848,7 +1807,7 @@ async def submit_response(token: str, audio: UploadFile = File(...)):
         tmp_path = tmp.name
     try:
         with open(tmp_path, "rb") as f:
-            transcription = client.audio.transcriptions.create(
+            transcription = await client.audio.transcriptions.create(
                 model="whisper-1", file=f,
             )
         transcript = transcription.text
@@ -1951,7 +1910,7 @@ async def process_stored_video_response(
 ) -> dict:
     now = datetime.now(timezone.utc)
     with video_path.open("rb") as video_file:
-        transcription = client.audio.transcriptions.create(
+        transcription = await client.audio.transcriptions.create(
             model="whisper-1",
             file=video_file,
         )
@@ -2589,7 +2548,7 @@ def merge_recording_observations(
     return merged
 
 
-def generate_interview_answer_assessment(interview: dict, job: Optional[dict], qa_text: str) -> dict:
+async def generate_interview_answer_assessment(interview: dict, job: Optional[dict], qa_text: str) -> dict:
     quality_prompt = f"""You are an experienced recruitment interviewer reviewing a candidate's responses.
 
 Job: {interview['job_title']}
@@ -2613,7 +2572,7 @@ Return ONLY valid JSON:
   "areas_to_probe": ["follow-up area 1", "follow-up area 2"]
 }}"""
 
-    quality_response = client.chat.completions.create(
+    quality_response = await client.chat.completions.create(
         model="gpt-4o",
         messages=[{"role": "user", "content": quality_prompt}],
         temperature=0.3,
@@ -2907,7 +2866,7 @@ async def run_claimed_video_assessment(token: str, interview: dict, claim_id: st
     assessment = interview.get("assessment")
     if not assessment:
         answer_started = time.monotonic()
-        assessment = generate_interview_answer_assessment(interview, job, qa_text)
+        assessment = await generate_interview_answer_assessment(interview, job, qa_text)
         pipeline_timing["answer_assessment_seconds"] = time.monotonic() - answer_started
         recording_observations_by_question = recording_observations_from_progress(interview)
         released = await release_video_assessment_claim(
@@ -3204,7 +3163,7 @@ Return ONLY valid JSON in this exact shape:
 
         visual_started = time.monotonic()
         try:
-            vision_response = client.chat.completions.create(
+            vision_response = await client.chat.completions.create(
                 model="gpt-4o",
                 messages=[{"role": "user", "content": content}],
                 max_tokens=900,
@@ -3266,7 +3225,7 @@ Return ONLY valid JSON in this exact shape:
     )
 
 
-def generate_cv_consistency(candidate: Optional[dict], qa_text: str) -> dict:
+async def generate_cv_consistency(candidate: Optional[dict], qa_text: str) -> dict:
     cv_raw = candidate.get("cv_raw", "") if candidate else ""
     cand_skills = candidate.get("skills", []) if candidate else []
     cand_years = candidate.get("years_experience", 0) if candidate else 0
@@ -3313,7 +3272,7 @@ Return ONLY valid JSON:
     }}
   ]
 }}"""
-    consistency_response = client.chat.completions.create(
+    consistency_response = await client.chat.completions.create(
         model="gpt-4o",
         messages=[{"role": "user", "content": consistency_prompt}],
         temperature=0.2,
@@ -3339,7 +3298,7 @@ async def run_cv_consistency_or_finalize_stage(
         cv_consistency = interview.get("cv_consistency")
         if not cv_consistency:
             try:
-                cv_consistency = generate_cv_consistency(candidate, qa_text)
+                cv_consistency = await generate_cv_consistency(candidate, qa_text)
             except Exception as consistency_error:
                 print(
                     "[cv consistency] failed "
@@ -3489,7 +3448,7 @@ Return ONLY valid JSON:
   "areas_to_probe": ["follow-up area 1", "follow-up area 2"]
 }}"""
 
-    gpt_response = client.chat.completions.create(
+    gpt_response = await client.chat.completions.create(
         model="gpt-4o",
         messages=[{"role": "user", "content": prompt}],
         temperature=0.3,
@@ -3891,7 +3850,7 @@ async def upload_job(
             detail=f"This file has already been uploaded (originally as '{existing.get('source_file')}')."
         )
 
-    roles = parse_jd(raw_text, file.filename)
+    roles = await parse_jd(raw_text, file.filename)
     created_job_ids = []
 
     existing_candidate_count = await candidates_collection.count_documents({})
@@ -3899,7 +3858,7 @@ async def upload_job(
 
     for role in roles:
         embed_text = build_embedding_text_from_job(role)
-        embedding = get_embedding(embed_text)
+        embedding = await get_embedding(embed_text)
 
         job_doc = {
             **role,
@@ -3962,10 +3921,10 @@ async def upload_candidate(file: UploadFile = File(...)):
     detail=f"This file has already been uploaded (as '{existing.get('name')}', file: '{existing.get('source_file')}')."
 )
 
-    parsed = parse_cv(raw_text)
+    parsed = await parse_cv(raw_text)
     parsed["name"] = parsed.get("name") or file.filename
     embed_text = build_embedding_text_from_candidate(parsed)
-    embedding = get_embedding(embed_text)
+    embedding = await get_embedding(embed_text)
 
     candidate_doc = {
         **parsed,

@@ -25,6 +25,7 @@ Backend (Python 3.12, as pinned in `backend/pyproject.toml`):
 ```
 cd backend
 python -m venv .venv && .venv/bin/pip install -r requirements.txt   # or: uv sync
+python -m scripts.migrate        # idempotent: match dedupe + indexes; rerun after index changes
 uvicorn main:app --reload        # http://127.0.0.1:8000/docs
 python create_recruiter.py --email you@example.com --name "Your Name"
 ```
@@ -61,4 +62,3 @@ Tests (backend only today): `cd backend && python -m pytest -q`. Run the specifi
 - `POST /matches/analyse-top/{job_id}` is documented but not implemented; the frontend loops single analyses.
 - Public interview assessment and TTS endpoints can be called repeatedly by anyone with a link (OpenAI cost).
 - Matching is all-to-all on every upload; will not scale without limits or a queue.
-- Login rate limiting is in-process memory only.

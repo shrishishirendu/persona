@@ -89,7 +89,9 @@ class ProfileUpliftingTests(unittest.TestCase):
 
     def test_prepare_endpoint_declares_idempotent_upsert_and_unique_index(self):
         source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
-        self.assertIn('name="unique_profile_match"', source)
+        # The unique index backing the upsert is created by scripts/migrate.py (A5).
+        migrate_source = Path(__file__).with_name("scripts").joinpath("migrate.py").read_text(encoding="utf-8")
+        self.assertIn('"name": "unique_profile_match"', migrate_source)
         self.assertIn('{"$setOnInsert": new_profile}', source)
         self.assertIn('upsert=True', source)
         self.assertIn('"status": "Uplifted"', source)

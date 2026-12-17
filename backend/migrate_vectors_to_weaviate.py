@@ -96,6 +96,14 @@ async def migrate(
     return {"candidates": candidate_counts, "jobs": job_counts}
 
 
+async def run_migration(**kwargs) -> dict[str, dict[str, int]]:
+    """Run the migration and close the async Mongo client on the same event loop."""
+    try:
+        return await migrate(**kwargs)
+    finally:
+        await mongo_client.close()
+
+
 def main() -> None:
     try:
         parser = argparse.ArgumentParser(
@@ -116,7 +124,7 @@ def main() -> None:
         )
         args = parser.parse_args()
         results = asyncio.run(
-            migrate(
+            run_migration(
                 dry_run=args.dry_run,
                 replace_legacy_collections=args.replace_legacy_collections,
             )
@@ -129,10 +137,7 @@ def main() -> None:
                 f"missing_vector={counts['missing_vector']}"
             )
     finally:
-        try:
-            close_weaviate()
-        finally:
-            mongo_client.close()
+        close_weaviate()
 
 
 if __name__ == "__main__":
