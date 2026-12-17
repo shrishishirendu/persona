@@ -1053,28 +1053,8 @@ async def upsert_match(job_id: ObjectId, candidate_id: ObjectId, match_score: fl
         await matches_collection.update_one(match_filter, {"$set": update["$set"]})
 
 
-async def deduplicate_match_documents() -> None:
-    pipeline = [
-        {"$sort": {"updated_at": -1, "created_at": -1}},
-        {
-            "$group": {
-                "_id": {"job_id": "$job_id", "candidate_id": "$candidate_id"},
-                "keep_id": {"$first": "$_id"},
-                "ids": {"$push": "$_id"},
-                "count": {"$sum": 1},
-            }
-        },
-        {"$match": {"count": {"$gt": 1}}},
-    ]
-
-    async for group in await matches_collection.aggregate(pipeline):
-        duplicate_ids = [match_id for match_id in group["ids"] if match_id != group["keep_id"]]
-        if duplicate_ids:
-            await matches_collection.delete_many({"_id": {"$in": duplicate_ids}})
-
-
 @app.on_event("startup")
-async def ensure_match_uniqueness() -> None:
+async def log_startup_status_and_connect_vectors() -> None:
     analysis_status = recording_analysis_startup_status()
     print(
         "[recording observations] startup "
@@ -1089,32 +1069,8 @@ async def ensure_match_uniqueness() -> None:
         f"speaker_token={analysis_status['speaker_diarization_token']} "
         f"speaker_model={analysis_status['speaker_diarization_model']}"
     )
-    await deduplicate_match_documents()
-    await matches_collection.create_index(
-        [("job_id", 1), ("candidate_id", 1)],
-        unique=True,
-        name="unique_job_candidate_match",
-    )
-    await generated_profiles_collection.create_index(
-        [("match_id", 1)],
-        unique=True,
-        name="unique_profile_match",
-    )
-    await recruiter_users_collection.create_index(
-        [("email_normalized", 1)],
-        unique=True,
-        name="unique_recruiter_email",
-    )
-    await password_reset_tokens_collection.create_index(
-        [("token_hash", 1)],
-        unique=True,
-        name="unique_password_reset_token",
-    )
-    await password_reset_tokens_collection.create_index(
-        [("expires_at", 1)],
-        expireAfterSeconds=0,
-        name="expire_password_reset_tokens",
-    )
+    # Dedupe and index creation live in scripts/migrate.py (ARCHITECTURE.md A5);
+    # run it after deploys that change indexes. Keep this hook free of DB work.
     if VECTOR_BACKEND == "weaviate":
         try:
             await asyncio.to_thread(connect_to_weaviate)
