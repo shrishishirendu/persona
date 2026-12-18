@@ -1,0 +1,38 @@
+[project]
+name = "persona-analysis"
+version = "0.1.0"
+description = "Private video analysis service (ARCHITECTURE.md D1)"
+requires-python = "==3.12.*"
+dependencies = [
+    "fastapi",
+    "uvicorn",
+    "python-dotenv",
+    "numpy",
+    "opencv-contrib-python-headless==5.0.0.93 ; sys_platform == 'linux'",
+    "opencv-contrib-python==5.0.0.93 ; sys_platform != 'linux'",
+    "mediapipe==1.0.0",
+    "imageio-ffmpeg==0.6.0",
+    "torch==2.11.0+cpu",
+    "torchaudio==2.11.0+cpu",
+    "torchcodec==0.16.0+cpu",
+    "pyannote.audio==4.0.7",
+    "vercel==0.10.0",
+]
+
+[tool.uv]
+environments = [
+    "sys_platform == 'linux' and python_full_version == '3.12.*'",
+]
+override-dependencies = [
+    "opencv-contrib-python==5.0.0.93 ; sys_platform != 'linux'",
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+torchaudio = { index = "pytorch-cpu" }
+torchcodec = { index = "pytorch-cpu" }

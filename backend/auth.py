@@ -5,9 +5,7 @@ import logging
 import os
 import re
 import secrets
-import time
 from html import escape
-from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -21,7 +19,12 @@ from pydantic import BaseModel, EmailStr, Field
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
-from db import password_reset_tokens_collection, recruiter_users_collection
+from db import (
+    password_reset_tokens_collection,
+    rate_limit_events_collection,
+    recruiter_users_collection,
+)
+from rate_limit import RateLimit
 from email_service import send_email
 
 
@@ -217,24 +220,24 @@ async def get_current_recruiter(request: Request) -> dict:
     return user
 
 
-_login_attempts: dict[str, deque[float]] = defaultdict(deque)
+login_rate_limit = RateLimit(
+    scope="login",
+    limit=8,
+    window_seconds=900,
+    collection=rate_limit_events_collection,
+    message="Too many sign-in attempts. Please try again later.",
+)
 
 
-def enforce_login_rate_limit(request: Request, email: str) -> None:
+async def enforce_login_rate_limit(request: Request, email: str) -> None:
     key = f"{request.client.host if request.client else 'unknown'}:{normalize_email(email)}"
-    now = time.monotonic()
-    attempts = _login_attempts[key]
-    while attempts and attempts[0] < now - 900:
-        attempts.popleft()
-    if len(attempts) >= 8:
-        raise HTTPException(429, "Too many sign-in attempts. Please try again later.")
-    attempts.append(now)
+    await login_rate_limit.check(key)
 
 
 @router.post("/login")
 async def login(body: LoginRequest, request: Request, response: Response):
     normalized = normalize_email(str(body.email))
-    enforce_login_rate_limit(request, normalized)
+    await enforce_login_rate_limit(request, normalized)
     user = await recruiter_users_collection.find_one({"email_normalized": normalized})
     stored_hash = user.get("password_hash", "") if user else _dummy_password_hash
     password_valid = verify_password(stored_hash, body.password)

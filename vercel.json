@@ -6,6 +6,18 @@
     },
     "backend": {
       "root": "backend",
+      "entrypoint": "main:app",
+      "bindings": [
+        {
+          "type": "service",
+          "service": "analysis",
+          "format": "url",
+          "env": "ANALYSIS_SERVICE_URL"
+        }
+      ]
+    },
+    "analysis": {
+      "root": "analysis",
       "entrypoint": "main:app"
     }
   },

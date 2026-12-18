@@ -7,7 +7,7 @@ built and validated in match_core_v3.py — this file just wraps it in
 endpoints and stores results in MongoDB instead of a local JSON file.
 
 Setup (run once):
-    pip install fastapi uvicorn motor pymongo python-multipart
+    pip install fastapi uvicorn pymongo python-multipart
 
 Run the server:
     uvicorn main:app --reload
@@ -41,7 +41,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
-from openai import OpenAI
+from openai import AsyncOpenAI
 from dotenv import load_dotenv
 
 from prompts import (
@@ -67,12 +67,15 @@ from object_storage import (
     VERCEL_BLOB_STORAGE_BACKEND,
     ObjectStorage,
 )
-from recording_observations import (
+from analysis_client import (
     OBSERVATION_SCHEMA_VERSION,
+    RecordingNotFound,
+    analysis_mode,
     analyze_head_pose,
     analyze_speakers,
-    recording_analysis_startup_status,
+    probe_video,
     unavailable_recording_observations,
+    uses_remote_blob_fetch,
 )
 from weaviate_service import (
     close_weaviate,
@@ -85,7 +88,8 @@ from weaviate_service import (
 )
 
 load_dotenv()
-client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+# One shared async client: sync OpenAI calls inside async endpoints block the event loop.
+client = AsyncOpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000")
 BACKEND_DIR = Path(__file__).resolve().parent
@@ -289,23 +293,6 @@ def resolve_candidate_cv_storage_key(storage_key: str) -> Optional[Path]:
     return _safe_media_path(CANDIDATE_MEDIA_ROOT, key.parts[2], key.parts[3])
 
 
-def get_video_duration_seconds(video_path: str) -> Optional[float]:
-    """Best-effort video duration from OpenCV metadata."""
-    try:
-        import cv2
-        cap = cv2.VideoCapture(video_path)
-        if not cap.isOpened():
-            return None
-        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        fps = cap.get(cv2.CAP_PROP_FPS) or 0
-        cap.release()
-        if total_frames <= 0 or fps <= 0:
-            return None
-        return round(total_frames / fps, 1)
-    except Exception:
-        return None
-
-
 def response_has_video(response: dict) -> bool:
     return bool(
         response.get("video_url")
@@ -448,9 +435,9 @@ app.include_router(auth_router)
 # Shared GPT + embedding helpers (same logic as match_core_v3.py)
 # ---------------------------------------------------------------------------
 
-def parse_jd(raw_text: str, filename: str) -> list[dict]:
+async def parse_jd(raw_text: str, filename: str) -> list[dict]:
     prompt = build_jd_parse_prompt(raw_text, filename)
-    response = client.chat.completions.create(
+    response = await client.chat.completions.create(
         model=CHAT_MODEL,
         messages=[{"role": "user", "content": prompt}],
         temperature=0,
@@ -458,9 +445,9 @@ def parse_jd(raw_text: str, filename: str) -> list[dict]:
     return json.loads(response.choices[0].message.content)["roles"]
 
 
-def parse_cv(raw_text: str) -> dict:
+async def parse_cv(raw_text: str) -> dict:
     prompt = build_cv_parse_prompt(raw_text)
-    response = client.chat.completions.create(
+    response = await client.chat.completions.create(
         model=CHAT_MODEL,
         messages=[{"role": "user", "content": prompt}],
         temperature=0,
@@ -468,8 +455,8 @@ def parse_cv(raw_text: str) -> dict:
     return json.loads(response.choices[0].message.content)
 
 
-def get_embedding(text: str) -> list[float]:
-    response = client.embeddings.create(model=EMBED_MODEL, input=text)
+async def get_embedding(text: str) -> list[float]:
+    response = await client.embeddings.create(model=EMBED_MODEL, input=text)
     return response.data[0].embedding
 
 
@@ -932,7 +919,8 @@ async def search_candidate_vectors(
     """Return candidate Mongo documents in vector-score order."""
     if VECTOR_BACKEND == "mongodb":
         pipeline = build_vector_search_pipeline(query_vector, result_limit)
-        return await candidates_collection.aggregate(pipeline).to_list(length=None)
+        cursor = await candidates_collection.aggregate(pipeline)
+        return await cursor.to_list(length=None)
 
     vector_results = await asyncio.to_thread(
         search_weaviate_candidates, query_vector, weaviate_overfetch_limit(result_limit)
@@ -949,7 +937,8 @@ async def search_job_vectors(
     """Return job Mongo documents in vector-score order."""
     if VECTOR_BACKEND == "mongodb":
         pipeline = build_vector_search_pipeline(query_vector, result_limit)
-        return await jobs_collection.aggregate(pipeline).to_list(length=None)
+        cursor = await jobs_collection.aggregate(pipeline)
+        return await cursor.to_list(length=None)
 
     vector_results = await asyncio.to_thread(
         search_weaviate_jobs, query_vector, weaviate_overfetch_limit(result_limit)
@@ -1050,68 +1039,12 @@ async def upsert_match(job_id: ObjectId, candidate_id: ObjectId, match_score: fl
         await matches_collection.update_one(match_filter, {"$set": update["$set"]})
 
 
-async def deduplicate_match_documents() -> None:
-    pipeline = [
-        {"$sort": {"updated_at": -1, "created_at": -1}},
-        {
-            "$group": {
-                "_id": {"job_id": "$job_id", "candidate_id": "$candidate_id"},
-                "keep_id": {"$first": "$_id"},
-                "ids": {"$push": "$_id"},
-                "count": {"$sum": 1},
-            }
-        },
-        {"$match": {"count": {"$gt": 1}}},
-    ]
-
-    async for group in matches_collection.aggregate(pipeline):
-        duplicate_ids = [match_id for match_id in group["ids"] if match_id != group["keep_id"]]
-        if duplicate_ids:
-            await matches_collection.delete_many({"_id": {"$in": duplicate_ids}})
-
-
 @app.on_event("startup")
-async def ensure_match_uniqueness() -> None:
-    analysis_status = recording_analysis_startup_status()
-    print(
-        "[recording observations] startup "
-        f"face_package={analysis_status['face_landmarker_package']} "
-        f"face_model={analysis_status['face_landmarker_model']} "
-        f"face_model_configured_path={analysis_status['face_landmarker_configured_path'] or 'unset'} "
-        f"face_model_resolved_path={analysis_status['face_landmarker_resolved_path']} "
-        f"face_model_exists={analysis_status['face_landmarker_model_exists']} "
-        f"face_model_size_bytes={analysis_status['face_landmarker_model_size_bytes']} "
-        f"face_model_packaged_fallback={analysis_status['face_landmarker_used_packaged_fallback']} "
-        f"speaker_package={analysis_status['speaker_diarization_package']} "
-        f"speaker_token={analysis_status['speaker_diarization_token']} "
-        f"speaker_model={analysis_status['speaker_diarization_model']}"
-    )
-    await deduplicate_match_documents()
-    await matches_collection.create_index(
-        [("job_id", 1), ("candidate_id", 1)],
-        unique=True,
-        name="unique_job_candidate_match",
-    )
-    await generated_profiles_collection.create_index(
-        [("match_id", 1)],
-        unique=True,
-        name="unique_profile_match",
-    )
-    await recruiter_users_collection.create_index(
-        [("email_normalized", 1)],
-        unique=True,
-        name="unique_recruiter_email",
-    )
-    await password_reset_tokens_collection.create_index(
-        [("token_hash", 1)],
-        unique=True,
-        name="unique_password_reset_token",
-    )
-    await password_reset_tokens_collection.create_index(
-        [("expires_at", 1)],
-        expireAfterSeconds=0,
-        name="expire_password_reset_tokens",
-    )
+async def log_startup_status_and_connect_vectors() -> None:
+    # Model/package status now lives in the analysis service (GET /v1/status).
+    print(f"[recording observations] startup analysis_mode={analysis_mode()}")
+    # Dedupe and index creation live in scripts/migrate.py (ARCHITECTURE.md A5);
+    # run it after deploys that change indexes. Keep this hook free of DB work.
     if VECTOR_BACKEND == "weaviate":
         try:
             await asyncio.to_thread(connect_to_weaviate)
@@ -1247,7 +1180,7 @@ async def analyse_match(match_id: str):
             expanded_job_skills = [expand_skill_abbreviations(s) for s in job_skills]
             expanded_cand_skills = [expand_skill_abbreviations(s) for s in cand_skills]
             all_skills_to_embed = expanded_job_skills + expanded_cand_skills
-            embed_response = client.embeddings.create(
+            embed_response = await client.embeddings.create(
                 model=EMBED_MODEL, input=all_skills_to_embed
             )
             embeddings = [r.embedding for r in embed_response.data]
@@ -1292,7 +1225,7 @@ async def analyse_match(match_id: str):
         try:
             # Embed job domain against candidate domains
             domain_texts = [job_domain] + cand_domains
-            domain_embeds = client.embeddings.create(
+            domain_embeds = await client.embeddings.create(
                 model=EMBED_MODEL, input=domain_texts
             )
             domain_vecs = [r.embedding for r in domain_embeds.data]
@@ -1363,7 +1296,7 @@ Return ONLY valid JSON, no markdown, no code fences:
   ]
 }}"""
 
-    response = client.chat.completions.create(
+    response = await client.chat.completions.create(
         model="gpt-4o",          # use the stronger model for reasoning
         messages=[{"role": "user", "content": prompt}],
         temperature=0.3,
@@ -1443,7 +1376,7 @@ async def get_skill_analysis(match_id: str):
             expanded_job_skills = [expand_skill_abbreviations(s) for s in job_skills]
             expanded_cand_skills = [expand_skill_abbreviations(s) for s in cand_skills]
             all_skills = expanded_job_skills + expanded_cand_skills
-            embed_response = client.embeddings.create(model=EMBED_MODEL, input=all_skills)
+            embed_response = await client.embeddings.create(model=EMBED_MODEL, input=all_skills)
             embeddings = [r.embedding for r in embed_response.data]
             job_embeddings = embeddings[:len(job_skills)]
             cand_embeddings = embeddings[len(job_skills):]
@@ -1528,7 +1461,7 @@ For behavioural questions, reference the job domain ({job_domain}) and expected 
 Return ONLY a valid JSON array of exactly 5 question strings. No other text, no numbering, no markdown.
 Example format: ["Question one?", "Question two?", "Question three?", "Question four?", "Question five?"]"""
 
-    q_response = client.chat.completions.create(
+    q_response = await client.chat.completions.create(
         model="gpt-4o",          # use stronger model for question quality
         messages=[{"role": "user", "content": prompt}],
         temperature=0.6,          # slight creativity for varied questions
@@ -1812,7 +1745,7 @@ async def get_question_audio(token: str, question_index: int):
     questions = interview.get("questions", [])
     if question_index >= len(questions):
         raise HTTPException(400, "Question index out of range")
-    speech = client.audio.speech.create(
+    speech = await client.audio.speech.create(
         model="tts-1",
         voice="nova",
         input=questions[question_index],
@@ -1848,7 +1781,7 @@ async def submit_response(token: str, audio: UploadFile = File(...)):
         tmp_path = tmp.name
     try:
         with open(tmp_path, "rb") as f:
-            transcription = client.audio.transcriptions.create(
+            transcription = await client.audio.transcriptions.create(
                 model="whisper-1", file=f,
             )
         transcript = transcription.text
@@ -1951,13 +1884,17 @@ async def process_stored_video_response(
 ) -> dict:
     now = datetime.now(timezone.utc)
     with video_path.open("rb") as video_file:
-        transcription = client.audio.transcriptions.create(
+        transcription = await client.audio.transcriptions.create(
             model="whisper-1",
             file=video_file,
         )
     transcript = transcription.text
-    frames_b64 = extract_video_frames(str(video_path), num_frames=6)
-    video_duration_seconds = get_video_duration_seconds(str(video_path))
+    frames_b64, video_duration_seconds = await probe_video(
+        video_path,
+        storage_key=video_storage_key,
+        storage_backend=video_storage_backend,
+        num_frames=6,
+    )
 
     video_url = f"/interviews/by-match/{str(interview['match_id'])}/responses/{question_index}/video"
     response_doc = {
@@ -2124,119 +2061,6 @@ async def submit_video_response(token: str, video: UploadFile = File(...)):
         )
     finally:
         tmp_path.unlink(missing_ok=True)
-
-
-def extract_video_frames(video_path: str, num_frames: int = 6) -> list[str]:
-    """
-    Extract multiple frames from a video using OpenCV.
-    Returns a list of base64-encoded JPEG strings.
-
-    For a 30-second answer, extracts frames at evenly spaced intervals
-    giving GPT-4o Vision a temporal view of the candidate's presentation,
-    not just a single snapshot.
-
-    Returns empty list if OpenCV is unavailable or video cannot be read.
-    """
-    cap = None
-    try:
-        import cv2
-        cap = cv2.VideoCapture(video_path)
-        if not cap.isOpened():
-            print("[video] OpenCV could not open the uploaded video")
-            return []
-
-        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        fps = cap.get(cv2.CAP_PROP_FPS) or 25
-        duration_sec = total_frames / fps
-
-        if total_frames == 0 or duration_sec < 1:
-            return []
-
-        # Skip the first 1 second (candidate settling) and last 1 second
-        start_sec = min(1.0, duration_sec * 0.1)
-        end_sec = max(start_sec + 1, duration_sec - 1.0)
-
-        # Evenly spaced sample points
-        sample_times = [
-            start_sec + (end_sec - start_sec) * i / (num_frames - 1)
-            for i in range(num_frames)
-        ] if num_frames > 1 else [duration_sec / 2]
-
-        # Read forward instead of seeking by timestamp. Browser-generated VP9
-        # WebMs commonly expose a 1/1000 time base and no average frame rate.
-        # OpenCV can decode them sequentially but CAP_PROP_POS_MSEC seeks fail.
-        frames_b64 = []
-        next_sample_index = 0
-        frame_index = 0
-        fallback_fps = fps if 1 <= fps <= 240 else 30.0
-        while next_sample_index < len(sample_times):
-            ret, frame = cap.read()
-            if not ret:
-                break
-
-            decoded_time = float(cap.get(cv2.CAP_PROP_POS_MSEC) or 0) / 1000.0
-            timestamp = (
-                decoded_time
-                if decoded_time > 0 or frame_index == 0
-                else frame_index / fallback_fps
-            )
-            frame_index += 1
-            if timestamp + 1e-6 < sample_times[next_sample_index]:
-                continue
-
-            # Resize to reduce payload size - 480p is enough for presentation analysis
-            h, w = frame.shape[:2]
-            if w > 640:
-                scale = 640 / w
-                frame = cv2.resize(frame, (640, int(h * scale)))
-
-            # Mirror the frame (front camera is typically mirrored)
-            frame = cv2.flip(frame, 1)
-
-            # Encode as JPEG
-            success, buffer = cv2.imencode(
-                ".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 75]
-            )
-            if success:
-                frames_b64.append(
-                    base64.b64encode(buffer).decode("utf-8")
-                )
-            next_sample_index += 1
-
-        print(f"[video] Extracted {len(frames_b64)} frames from {duration_sec:.1f}s video")
-        return frames_b64
-
-    except ImportError:
-        print("[video] OpenCV not installed - skipping frame extraction")
-        return []
-    except Exception as e:
-        print(f"[video] Frame extraction error: {e}")
-        return []
-    finally:
-        if cap is not None:
-            cap.release()
-
-
-def backfill_missing_video_frames(
-    responses: list[dict], num_frames: int = 6
-) -> list[dict]:
-    """Recover legacy empty frame snapshots from the unchanged stored recording."""
-    updated = []
-    for response in responses:
-        next_response = dict(response)
-        if not next_response.get("frames_b64"):
-            recording_path = resolve_stored_interview_video_path(next_response)
-            if recording_path and recording_path.is_file():
-                frames_b64 = extract_video_frames(str(recording_path), num_frames=num_frames)
-                if frames_b64:
-                    next_response["frames_b64"] = frames_b64
-                    print(
-                        "[video] Backfilled sampled frames "
-                        f"q={next_response.get('question_index')} frames={len(frames_b64)}"
-                    )
-        updated.append(next_response)
-    return updated
-
 
 
 VIDEO_QUALITY_VALUES = {"good", "acceptable", "poor", "unknown"}
@@ -2589,7 +2413,7 @@ def merge_recording_observations(
     return merged
 
 
-def generate_interview_answer_assessment(interview: dict, job: Optional[dict], qa_text: str) -> dict:
+async def generate_interview_answer_assessment(interview: dict, job: Optional[dict], qa_text: str) -> dict:
     quality_prompt = f"""You are an experienced recruitment interviewer reviewing a candidate's responses.
 
 Job: {interview['job_title']}
@@ -2613,7 +2437,7 @@ Return ONLY valid JSON:
   "areas_to_probe": ["follow-up area 1", "follow-up area 2"]
 }}"""
 
-    quality_response = client.chat.completions.create(
+    quality_response = await client.chat.completions.create(
         model="gpt-4o",
         messages=[{"role": "user", "content": quality_prompt}],
         temperature=0.3,
@@ -2907,7 +2731,7 @@ async def run_claimed_video_assessment(token: str, interview: dict, claim_id: st
     assessment = interview.get("assessment")
     if not assessment:
         answer_started = time.monotonic()
-        assessment = generate_interview_answer_assessment(interview, job, qa_text)
+        assessment = await generate_interview_answer_assessment(interview, job, qa_text)
         pipeline_timing["answer_assessment_seconds"] = time.monotonic() - answer_started
         recording_observations_by_question = recording_observations_from_progress(interview)
         released = await release_video_assessment_claim(
@@ -2951,8 +2775,15 @@ async def run_claimed_video_assessment(token: str, interview: dict, claim_id: st
         materialized_recording = None
         recording_path = None
         observation_started = datetime.now(timezone.utc)
+        # With a remote analysis service, Blob recordings are fetched by the
+        # service itself, so the main API does not download them first.
+        remote_blob_fetch = uses_remote_blob_fetch(
+            response.get("video_storage_backend"), response.get("video_storage_key")
+        )
         try:
-            if (
+            if remote_blob_fetch:
+                pass
+            elif (
                 response.get("video_storage_key")
                 and response.get("video_storage_backend") == VERCEL_BLOB_STORAGE_BACKEND
             ):
@@ -2978,26 +2809,32 @@ async def run_claimed_video_assessment(token: str, interview: dict, claim_id: st
                 f"error_type={type(storage_error).__name__}"
             )
 
-        if not recording_path or not recording_path.is_file():
-            observation = unavailable_recording_observations(
-                "no_recording",
-                "No stored recording was available for presentation or speaker observations.",
-            )[observation_name]
+        no_recording_observation = unavailable_recording_observations(
+            "no_recording",
+            "No stored recording was available for presentation or speaker observations.",
+        )[observation_name]
+        if not remote_blob_fetch and (not recording_path or not recording_path.is_file()):
+            observation = no_recording_observation
         else:
+            recording_ref = {
+                "storage_key": response.get("video_storage_key"),
+                "storage_backend": response.get("video_storage_backend"),
+            }
             try:
                 if observation_stage == "head" and not response.get("frames_b64"):
-                    response["frames_b64"] = extract_video_frames(
-                        str(recording_path),
+                    response["frames_b64"], _duration = await probe_video(
+                        recording_path,
                         num_frames=6,
+                        **recording_ref,
                     )
                 if observation_stage == "head":
                     head_started = time.monotonic()
-                    observation = analyze_head_pose(str(recording_path))
+                    observation = await analyze_head_pose(recording_path, **recording_ref)
                     observation_timing_totals["head_analysis_seconds"] = (
                         time.monotonic() - head_started
                     )
                 else:
-                    observation = analyze_speakers(str(recording_path))
+                    observation = await analyze_speakers(recording_path, **recording_ref)
                     speaker_timing = observation.pop("_timing", {})
                     for timing_name in (
                         "ffmpeg_seconds",
@@ -3009,6 +2846,8 @@ async def run_claimed_video_assessment(token: str, interview: dict, claim_id: st
                         observation_timing_totals[timing_name] = float(
                             speaker_timing.get(timing_name, 0.0) or 0.0
                         )
+            except RecordingNotFound:
+                observation = no_recording_observation
             except Exception as observation_error:
                 print(
                     f"[recording observations] {observation_stage} stage failed "
@@ -3204,7 +3043,7 @@ Return ONLY valid JSON in this exact shape:
 
         visual_started = time.monotonic()
         try:
-            vision_response = client.chat.completions.create(
+            vision_response = await client.chat.completions.create(
                 model="gpt-4o",
                 messages=[{"role": "user", "content": content}],
                 max_tokens=900,
@@ -3266,7 +3105,7 @@ Return ONLY valid JSON in this exact shape:
     )
 
 
-def generate_cv_consistency(candidate: Optional[dict], qa_text: str) -> dict:
+async def generate_cv_consistency(candidate: Optional[dict], qa_text: str) -> dict:
     cv_raw = candidate.get("cv_raw", "") if candidate else ""
     cand_skills = candidate.get("skills", []) if candidate else []
     cand_years = candidate.get("years_experience", 0) if candidate else 0
@@ -3313,7 +3152,7 @@ Return ONLY valid JSON:
     }}
   ]
 }}"""
-    consistency_response = client.chat.completions.create(
+    consistency_response = await client.chat.completions.create(
         model="gpt-4o",
         messages=[{"role": "user", "content": consistency_prompt}],
         temperature=0.2,
@@ -3339,7 +3178,7 @@ async def run_cv_consistency_or_finalize_stage(
         cv_consistency = interview.get("cv_consistency")
         if not cv_consistency:
             try:
-                cv_consistency = generate_cv_consistency(candidate, qa_text)
+                cv_consistency = await generate_cv_consistency(candidate, qa_text)
             except Exception as consistency_error:
                 print(
                     "[cv consistency] failed "
@@ -3489,7 +3328,7 @@ Return ONLY valid JSON:
   "areas_to_probe": ["follow-up area 1", "follow-up area 2"]
 }}"""
 
-    gpt_response = client.chat.completions.create(
+    gpt_response = await client.chat.completions.create(
         model="gpt-4o",
         messages=[{"role": "user", "content": prompt}],
         temperature=0.3,
@@ -3891,7 +3730,7 @@ async def upload_job(
             detail=f"This file has already been uploaded (originally as '{existing.get('source_file')}')."
         )
 
-    roles = parse_jd(raw_text, file.filename)
+    roles = await parse_jd(raw_text, file.filename)
     created_job_ids = []
 
     existing_candidate_count = await candidates_collection.count_documents({})
@@ -3899,7 +3738,7 @@ async def upload_job(
 
     for role in roles:
         embed_text = build_embedding_text_from_job(role)
-        embedding = get_embedding(embed_text)
+        embedding = await get_embedding(embed_text)
 
         job_doc = {
             **role,
@@ -3962,10 +3801,10 @@ async def upload_candidate(file: UploadFile = File(...)):
     detail=f"This file has already been uploaded (as '{existing.get('name')}', file: '{existing.get('source_file')}')."
 )
 
-    parsed = parse_cv(raw_text)
+    parsed = await parse_cv(raw_text)
     parsed["name"] = parsed.get("name") or file.filename
     embed_text = build_embedding_text_from_candidate(parsed)
-    embedding = get_embedding(embed_text)
+    embedding = await get_embedding(embed_text)
 
     candidate_doc = {
         **parsed,

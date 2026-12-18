@@ -32,6 +32,7 @@ python -m venv .venv
 .venv/bin/pip install -r requirements.txt   # Windows: .venv\Scripts\pip
 cp .env.example .env
 # Fill in OPENAI_API_KEY and MONGODB_URI in .env (startup needs a reachable MongoDB)
+python -m scripts.migrate                   # dedupe matches + create indexes (idempotent; rerun after index changes)
 uvicorn main:app --reload
 python -m pytest -q                         # tests; do not use `unittest discover` (test.py sends a real email)
 ```

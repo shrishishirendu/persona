@@ -16,8 +16,8 @@ def main() -> int:
     parser.add_argument("video", help="Path to a saved WebM recording")
     args = parser.parse_args()
 
-    backend_dir = Path(__file__).resolve().parent
-    load_dotenv(backend_dir / ".env")
+    service_dir = Path(__file__).resolve().parent
+    load_dotenv(service_dir / ".env")
 
     video_path = Path(args.video)
     if not video_path.is_absolute():
@@ -25,7 +25,7 @@ def main() -> int:
     if not video_path.is_file():
         parser.error("The recording does not exist or is not a file.")
 
-    # Import after loading backend configuration.
+    # Import after loading the service configuration.
     from recording_observations import analyze_recording
 
     observations = analyze_recording(str(video_path))

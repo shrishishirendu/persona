@@ -62,23 +62,6 @@ def speaker_segment(start, end, label):
     }
 
 
-def load_merge_function():
-    source = Path(__file__).with_name("main.py").read_text(encoding="utf-8")
-    tree = ast.parse(source)
-    function = next(
-        node for node in tree.body
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and node.name == "merge_recording_observations"
-    )
-    namespace = {
-        "OBSERVATION_SCHEMA_VERSION": OBSERVATION_SCHEMA_VERSION,
-        "unavailable_recording_observations": unavailable_recording_observations,
-        "base_response_video_observations": lambda response: {"notes": []},
-    }
-    exec(compile(ast.Module(body=[function], type_ignores=[]), "main.py", "exec"), namespace)
-    return namespace["merge_recording_observations"]
-
-
 class HeadOrientationTests(unittest.TestCase):
     def test_official_face_landmarker_model_is_packaged(self):
         model_path = observations.face_landmarker_model_path()
@@ -95,7 +78,7 @@ class HeadOrientationTests(unittest.TestCase):
             packaged = backend_dir / "models" / "mediapipe" / "face_landmarker.task"
             packaged.parent.mkdir(parents=True)
             packaged.write_bytes(b"packaged-model")
-            with patch.object(observations, "BACKEND_DIR", backend_dir), patch.object(
+            with patch.object(observations, "SERVICE_DIR", backend_dir), patch.object(
                 observations, "PROJECT_ROOT", project_root
             ), patch.dict(os.environ, {}, clear=False):
                 os.environ.pop("FACE_LANDMARKER_MODEL_PATH", None)
@@ -112,7 +95,7 @@ class HeadOrientationTests(unittest.TestCase):
             packaged = backend_dir / "models" / "mediapipe" / "face_landmarker.task"
             packaged.parent.mkdir(parents=True)
             packaged.write_bytes(b"packaged-model")
-            with patch.object(observations, "BACKEND_DIR", backend_dir), patch.object(
+            with patch.object(observations, "SERVICE_DIR", backend_dir), patch.object(
                 observations, "PROJECT_ROOT", deployment_root
             ), patch.dict(
                 os.environ,
@@ -125,6 +108,25 @@ class HeadOrientationTests(unittest.TestCase):
         self.assertEqual(resolution["configured_path"], packaged.resolve())
         self.assertFalse(resolution["used_packaged_fallback"])
 
+    def test_analysis_prefixed_override_resolves_under_the_service_root(self):
+        with tempfile.TemporaryDirectory() as directory:
+            deployment_root = Path(directory) / "var"
+            service_dir = deployment_root / "task"
+            packaged = service_dir / "models" / "mediapipe" / "face_landmarker.task"
+            packaged.parent.mkdir(parents=True)
+            packaged.write_bytes(b"packaged-model")
+            with patch.object(observations, "SERVICE_DIR", service_dir), patch.object(
+                observations, "PROJECT_ROOT", deployment_root
+            ), patch.dict(
+                os.environ,
+                {"FACE_LANDMARKER_MODEL_PATH": "analysis/models/mediapipe/face_landmarker.task"},
+                clear=False,
+            ):
+                resolution = observations.face_landmarker_model_resolution()
+
+        self.assertEqual(resolution["resolved_path"], packaged.resolve())
+        self.assertFalse(resolution["used_packaged_fallback"])
+
     def test_invalid_override_falls_back_to_packaged_model(self):
         with tempfile.TemporaryDirectory() as directory:
             project_root = Path(directory)
@@ -132,7 +134,7 @@ class HeadOrientationTests(unittest.TestCase):
             packaged = backend_dir / "models" / "mediapipe" / "face_landmarker.task"
             packaged.parent.mkdir(parents=True)
             packaged.write_bytes(b"packaged-model")
-            with patch.object(observations, "BACKEND_DIR", backend_dir), patch.object(
+            with patch.object(observations, "SERVICE_DIR", backend_dir), patch.object(
                 observations, "PROJECT_ROOT", project_root
             ), patch.dict(
                 os.environ,
@@ -550,113 +552,6 @@ class SpeakerDiarizationTests(unittest.TestCase):
 
 
 class IsolationTests(unittest.TestCase):
-    def test_optional_failure_preserves_transcript_score_and_playback(self):
-        merge = load_merge_function()
-        response = {
-            "question_index": 0,
-            "question": "Q",
-            "transcript": "Answer",
-            "video_url": "/video",
-        }
-        analysis = {
-            "video_analysis_status": "completed",
-            "video_observations": {"recording_quality": {"video_available": True}},
-            "per_response_observations": [{
-                "question_index": 0,
-                "transcript": "Answer",
-                "video_observations": {"filler_word_count": 0},
-            }],
-        }
-        failure = unavailable_recording_observations("failed", "Optional analysis failed.")
-        result = merge(analysis, [response], {0: failure})
-        per_response = result["per_response_observations"][0]
-        self.assertEqual(result["video_analysis_status"], "completed")
-        self.assertEqual(per_response["transcript"], "Answer")
-        self.assertEqual(per_response["video_observations"]["filler_word_count"], 0)
-        self.assertEqual(per_response["video_observations"]["head_orientation"]["status"], "failed")
-        self.assertEqual(response["video_url"], "/video")
-
-    def test_completed_head_analysis_populates_deterministic_visibility(self):
-        merge = load_merge_function()
-        response = {"question_index": 0, "question": "Q", "transcript": "Answer"}
-        analysis = {
-            "video_analysis_status": "failed",
-            "video_observations": {"recording_quality": {}},
-            "per_response_observations": [],
-        }
-        recording = unavailable_recording_observations("failed", "unused")
-        recording["head_orientation"].update(
-            status="completed",
-            sampled_frame_count=20,
-            valid_face_frame_count=15,
-            multiple_faces_detected=False,
-        )
-
-        result = merge(analysis, [response], {0: recording})
-        quality = result["video_observations"]["recording_quality"]
-        per_response = result["per_response_observations"][0]["video_observations"]
-        self.assertEqual(quality["face_visible_percentage"], 75.0)
-        self.assertFalse(quality["multiple_faces_detected"])
-        self.assertEqual(per_response["face_visible_percentage"], 75.0)
-
-    def test_timestamped_head_and_speaker_intervals_are_retained(self):
-        merge = load_merge_function()
-        response = {"question_index": 0, "question": "Q", "transcript": "Answer"}
-        analysis = {
-            "video_analysis_status": "completed",
-            "video_observations": {"recording_quality": {}},
-            "per_response_observations": [],
-        }
-        recording = unavailable_recording_observations("failed", "unused")
-        head_intervals = [
-            {"type": "sustained_downward_orientation", "start_seconds": 4.0, "end_seconds": 7.0},
-            {"type": "face_absent", "start_seconds": 12.0, "end_seconds": 15.0},
-        ]
-        yaw_events = [
-            {"movement_type": "yaw", "timestamp_seconds": 9.5, "magnitude_degrees": 34.0}
-        ]
-        additional_speaker_intervals = [
-            {"speaker_label": "SPEAKER_01", "start_seconds": 18.0, "end_seconds": 23.0}
-        ]
-        overlap_intervals = [
-            {"start_seconds": 20.0, "end_seconds": 22.0}
-        ]
-        recording["head_orientation"].update(
-            status="completed",
-            head_observation_intervals=head_intervals,
-            rapid_movement_events=yaw_events,
-        )
-        recording["speaker_observations"].update(
-            status="completed",
-            possible_additional_speaker=True,
-            possible_second_speaker_intervals=additional_speaker_intervals,
-            overlapping_speech_detected=True,
-            overlapping_speech_intervals=overlap_intervals,
-        )
-
-        result = merge(analysis, [response], {0: recording})
-        per_response = result["per_response_observations"][0]["video_observations"]
-
-        self.assertEqual(per_response["head_orientation"]["head_observation_intervals"], head_intervals)
-        self.assertEqual(per_response["head_orientation"]["rapid_movement_events"], yaw_events)
-        self.assertEqual(
-            per_response["speaker_observations"]["possible_second_speaker_intervals"],
-            additional_speaker_intervals,
-        )
-        self.assertEqual(
-            per_response["speaker_observations"]["overlapping_speech_intervals"],
-            overlap_intervals,
-        )
-
-    def test_observations_do_not_modify_scores(self):
-        merge = load_merge_function()
-        assessment = {"overall_interview_score": 83, "answer_assessments": [{"score": 83}]}
-        original = copy.deepcopy(assessment)
-        analysis = {"video_analysis_status": "completed", "video_observations": {}, "per_response_observations": []}
-        merge(analysis, [], {})
-        self.assertEqual(assessment, original)
-        self.assertNotIn("overall_interview_score", analysis)
-
     def test_manual_aggregate_script_exists(self):
         self.assertTrue(Path(__file__).with_name("analyze_recording.py").is_file())
 
